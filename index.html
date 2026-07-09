@@ -374,7 +374,7 @@ function splitParagraphs(text) {
 }
 
 function splitSentences(text) {
-  const P = ''; // ピリオド退避用プレースホルダ
+  const P = '\uE000'; // ピリオド退避用プレースホルダ（私用領域の文字＝本文には現れない）
   let t = text;
   // 略語のピリオドを退避（文区切りと誤認しないように）
   const abbrevs = /\b(?:e\.g|i\.e|et al|Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|cf|ca|approx|Fig|Figs|fig|figs|Eq|Eqs|eq|No|Nos|Vol|Vols|Ch|Sec|Secs|Ref|Refs|pp|Inc|Ltd|Co|Corp|Univ|Dept|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\./g;
