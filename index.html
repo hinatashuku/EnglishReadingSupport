@@ -177,6 +177,18 @@
   .par.heading .ja-line { border-left: none; padding-left: 0; margin-top: 0; color: var(--muted); font-weight: 600; }
   .rows.heading .ja-cell { font-weight: 600; color: var(--muted); }
   .pending { color: var(--muted); }
+  .par.title .en-line, .rows.title .en-cell { font-size: calc(var(--read-size) * 1.45); line-height: 1.35; }
+  .par.title { padding-top: 8px; }
+  .par.figure, .rows.figure { padding: 18px 4px; }
+  .fig-img { margin: 0 0 10px; text-align: center; }
+  .fig-img img {
+    max-width: 100%; height: auto; border-radius: 6px;
+    background: #fff; border: 1px solid var(--border);
+  }
+  .figure .en-line, .figure .en-cell, .figure .ja-line, .figure .ja-cell { font-size: calc(var(--read-size) * 0.85); }
+  .figure .en-line, .figure .en-cell { color: var(--muted); }
+  .sent.static { cursor: default; }
+  .sent.static:hover { background: none; }
   [data-jp].failed { color: var(--failed); text-decoration: underline dotted; cursor: pointer; }
 
   /* 左右対訳レイアウト */
@@ -247,7 +259,7 @@
   <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;段落と改行はそのまま表示されます。PDFからのコピペで崩れている場合は、下の「整形」をオンにしてください。"></textarea>
   <div class="clean-row">
     <div class="row-line">
-      <label><input type="checkbox" id="paperMode" checked> 論文PDFモード（二段組の読み順復元・図表キャプション / 数式 / 引用番号 / ヘッダーの除去）</label>
+      <label><input type="checkbox" id="paperMode" checked> 論文PDFモード（二段組の読み順復元・見出しの検出・図表の切り出し・数式 / 引用番号 / ヘッダーの除去）</label>
     </div>
     <div class="row-line">
       <label><input type="checkbox" id="autoClean"> PDFからコピーした崩れたテキストを開始時に整形する（改行の結合・行末ハイフン・ページ番号/ヘッダーの除去）</label>
@@ -390,7 +402,8 @@ let sentChap = [];           // 文 index → 章 index
 let curChapter = -1;         // 表示中の章。-1 = 全文表示
 let paragraphs = [];         // { en, sents:[string], ja:string|null (manual) }
 let flat = [];               // { p, text, ja:string|null, failed:bool }
-let lastEnText = '', lastJaText = '';
+let lastEnText = '', lastJaText = '', lastItems = null;
+let paperDoc = null;         // PDF から構造つきで読み込んだ文書 { items, text }
 
 /* ================= text processing ================= */
 
@@ -457,6 +470,7 @@ const ABBREV_END = new Set([
 ]);
 // 直後が数字のときだけ略語とみなすもの（"No. 5" は略語、"No. Maybe." は文末）
 const ABBREV_BEFORE_NUM = new Set(['no','nos','art','tab','sect','approx']);
+const SENT_STARTERS = new Set(('The This These That Those It Its We Our They Their There Here He She His Her I In On At For As To By With From However Therefore Thus Hence Moreover Furthermore Also In A An Such Some Many Most All Each Both One Two If When While Although Since Because After Before Finally First Second Third Then Yet But And Or Nor So').split(' '));
 const sentSegmenter = (typeof Intl !== 'undefined' && Intl.Segmenter)
   ? new Intl.Segmenter('en', { granularity: 'sentence' }) : null;
 
@@ -477,6 +491,12 @@ function isFalseBreak(prev, next) {
   const w = m[1].toLowerCase();
   if (ABBREV_END.has(w)) return true;
   if (ABBREV_BEFORE_NUM.has(w) && /^\d/.test(n)) return true;
+  // "U.S. National Standard" のような略称＋固有名詞は文の途中。
+  // 次の語が文頭によく来る語（The, This, We…）なら文末とみなす
+  if (/^([A-Za-z]\.)+[A-Za-z]$/.test(m[1])) {
+    const nextWord = (n.match(/^[A-Za-z]+/) || [''])[0];
+    return !SENT_STARTERS.has(nextWord);
+  }
   if (/^[A-Z]$/.test(m[1]) && /^[A-Z]([a-z]|\.)/.test(n)) {         // "J. Smith" のようなイニシャル
     return m[1] !== 'I' && m[1] !== 'A';                       // ただし "than I." "Plan A." は文末
   }
@@ -492,7 +512,10 @@ function splitSentences(text) {
   }
   // 段落先頭の章番号だけが切り出された場合（"1." "IV."）は次の文とつなぐ
   for (let i = 0; i < out.length - 1; i++) {
-    if (/^\s*(\d+(\.\d+)*|[IVXLC]+)\.\s*$/.test(out[i])) { out[i] += out[i + 1]; out.splice(i + 1, 1); }
+    if (/^\s*(\d+(\.\d+)*|[IVXLC]+)\.\s*$/.test(out[i])
+        || /^\s*(Fig(ure)?s?\.?|Table|Scheme|Eq(uation)?\.?)\s*[0-9IVX]+[a-z]?\.\s*$/i.test(out[i])) {
+      out[i] += out[i + 1]; out.splice(i + 1, 1);   // "Fig. 2." のような図番号だけの切れ端も次とつなぐ
+    }
   }
   return out.map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
 }
@@ -669,13 +692,15 @@ const RE_CAPTION_P     = /^(Fig(?:ure)?s?\.?|Table|Scheme|Chart|Listing|Algorith
 const RE_PAGE_NUM_P    = /^\s*(?:page\s*)?[0-9]{1,4}(?:\s*(?:of|\/)\s*[0-9]{1,4})?\s*$/i;
 const RE_EQ_NUM_END    = /\(\s*[A-Z]?\.?\d{1,3}[a-z]?\s*\)\s*$/;
 const RE_SECTION_P     = /^(?:(?:\d{1,2}(?:\.\d{1,2})*\.?)|[IVX]{1,4}\.?|[A-H]\.)\s+[A-Z]/;
+const RE_COPYRIGHT_P   = /(?:©|Ó|\(c\))\s*\d{4}|All rights reserved|Contents lists available at|journal homepage/i;
 const RE_REFS_HEAD     = /^(References|Bibliography|Works\s+Cited)\b\.?\s*$/i;
 const RE_SECTION_WORD_P = /^(Abstract|Introduction|Conclusions?|References|Acknowledg\w*|Appendix|Related\s+Works?|Methods?|Results|Discussion|Background|Bibliography)\b/i;
 const RE_SUP_CITE      = /^[\d,–\-\s*†‡§]+$/;
 const MATH_CHARS_P = new Set(
   '=+−-×·*/<>≤≥≈≃≅≠∼∝±∓∑∏∫∮∂∇√∞∈∉⊂⊆∪∩∀∃→←↔⇒⇔≡⟨⟩|‖{}^_' +
   'λμσπθαβγδεζηκνξρτφχψωΓΔΘΛΞΠΣΦΨΩ' +
-  '⋅∘⊙⊗⊕⊖⁎∗†‡¹²³⁴ⁿ⁰₀₁₂₃₄°′″ℓℏ∆');
+  '⋅∘⊙⊗⊕⊖⁎∗†‡¹²³⁴ⁿ⁰₀₁₂₃₄°′″ℓℏ∆' +
+  '¼ðÞ');   // Elsevier の数式フォントでは = が ¼、( ) が ð Þ として取り出される
 
 function extractEqNumsP(text) {
   const out = [];
@@ -692,6 +717,9 @@ function extractEqNumsP(text) {
 function isFragmentP(text) {
   const stripped = text.trim();
   if (!stripped) return true;
+  if (/ffiffi/.test(stripped)) return true;                 // 根号（√）の横線が化けたもの
+  // 引用の年だけが次の行に送られたもの（"2007)." など）は本文の続き
+  if (/^\(?\d{4}[a-z]?(?:[,;]\s*\d{4}[a-z]?)*\)?[.,;:]?$/.test(stripped)) return false;
   const reduced = stripped.replace(
     /\b(sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|exp|log|ln|lim|max|min|arg|det|sup|inf|mod|softmax|const)\b/gi, '');
   if (/[A-Za-z]{3,}/.test(reduced)) return false;   // 3文字以上の英単語があれば本文
@@ -728,7 +756,8 @@ function looksLikeHeadingP(ln, bodySize) {
   const alone = ln.isolated && !/[.!?…:;,]["'”’)\]]?$/.test(t);
   const emph = big || ln.bold || alone;
   if (RE_SECTION_WORD_P.test(t) && emph && t.length < 60) return true;
-  if (RE_SECTION_P.test(t) && emph) return true;
+  // 番号つき見出しは斜体でもよい（Elsevier 等は小見出しを斜体で組む）
+  if (RE_SECTION_P.test(t) && (emph || ln.italic) && t.length < 100 && !/[.,;:]$/.test(t)) return true;
   return big && (ln.bold || alone) && t.length < 80;
 }
 
@@ -757,16 +786,19 @@ function extractPaperPageLines(page, tc, pageW, pageH, boldCache) {
     if (Math.abs(tr[1]) > 0.01 || Math.abs(tr[2]) > 0.01) continue;
     const size = Math.abs(tr[3]) || Math.abs(tr[0]) || it.height || 0;
     if (size <= 0) continue;
-    let bold = boldCache.get(it.fontName);
-    if (bold === undefined) {
-      bold = false;
+    let style = boldCache.get(it.fontName);
+    if (style === undefined) {
+      style = { bold: false, italic: false };
       try {
         const f = page.commonObjs.get(it.fontName);
-        bold = /bold|black|heavy|semibold/i.test((f && f.name) || '');
-      } catch (e) { /* フォント名が取れない場合は太字なし扱い */ }
-      boldCache.set(it.fontName, bold);
+        const name = ((f && f.name) || '').replace(/^[A-Z]{6}\+/, '');
+        // "Times-Bold" "AdvGulliv-B" "Arial,BoldItalic" "NimbusSan-BoldIta" など
+        style.bold = /bold|black|heavy|semibold|demi|[-,](B|Bd|BI|BIt|SB|Sb|Hv)$/i.test(name) || !!(f && f.bold);
+        style.italic = /italic|oblique|[-,](I|It|BI|BIt|Ita)$/i.test(name) || !!(f && f.italic);
+      } catch (e) { /* フォント名が取れない場合は標準扱い */ }
+      boldCache.set(it.fontName, style);
     }
-    runs.push({ str: it.str, x: tr[4], y: tr[5], w: it.width || 0, size, bold });
+    runs.push({ str: it.str, x: tr[4], y: tr[5], w: it.width || 0, size, bold: style.bold, italic: style.italic });
   }
 
   // ベースライン（y座標）でクラスタリング（PDF座標系: y が大きいほど上）
@@ -824,7 +856,7 @@ function segToLine(seg, cluster, pageH) {
   let text = '';
   let prev = null;
   const sizeCount = new Map();
-  let boldChars = 0, total = 0;
+  let boldChars = 0, italicChars = 0, total = 0;
   for (const r of kept) {
     if (prev) {
       const gap = r.x - (prev.x + prev.w);
@@ -834,6 +866,7 @@ function segToLine(seg, cluster, pageH) {
     const key = Math.round(r.size * 10) / 10;
     sizeCount.set(key, (sizeCount.get(key) || 0) + r.str.length);
     if (r.bold) boldChars += r.str.length;
+    if (r.italic) italicChars += r.str.length;
     total += r.str.length;
     prev = r;
   }
@@ -852,6 +885,7 @@ function segToLine(seg, cluster, pageH) {
     bottom: yTop + domSize * 0.25,
     size: domSize,
     bold: total > 0 && boldChars / total > 0.6,
+    italic: total > 0 && italicChars / total > 0.6,
     isolated: false,
     col: ''
   };
@@ -951,6 +985,147 @@ function isHeaderFooterP(ln, pg, repeated) {
   return repeated.has(ln.text.replace(/\d+/g, '#').trim().toLowerCase());
 }
 
+/* ---- 図・表の検出 ----
+ * キャプション（"Fig. 3." "Table 2" など、本文より小さい文字）を手がかりに、
+ * 図はキャプションの上、表はキャプションの下を「図の領域」として推定する。
+ * 領域内の文字（軸ラベル・表のセルなど）は本文から除き、領域はページから画像として切り出す。
+ */
+const RE_FIG_CAP = /^(Fig(?:ure)?s?\.?|Scheme|Chart|Plate)\s*[0-9IVX]+[a-z]?\s*[.:|]/i;
+const RE_TAB_CAP = /^Table\s*[0-9IVX]+[a-z]?\s*([.:|]|$)/i;
+
+function detectPaperFigures(pg, bodySize, repeated, pageNo) {
+  const figs = [];
+  const lines = pg.lines.filter(ln => !isHeaderFooterP(ln, pg, repeated));
+  if (!lines.length) return figs;
+  const mid = pg.w / 2;
+  const bodyLines = lines.filter(ln => Math.abs(ln.size - bodySize) <= 0.6 && (ln.x1 - ln.x0) > pg.w * 0.12);
+  const left = Math.min(...(bodyLines.length ? bodyLines : lines).map(l => l.x0));
+  const right = Math.max(...(bodyLines.length ? bodyLines : lines).map(l => l.x1));
+  const headerBottom = pg.h * 0.075, footerTop = pg.h * 0.93;
+  const sorted = lines.slice().sort((a, b) => a.top - b.top || a.x0 - b.x0);
+
+  // キャプションの開始行を探す（本文より小さいか、太字の "Fig. 1." 形式）
+  const caps = [];
+  for (const ln of sorted) {
+    const isFig = RE_FIG_CAP.test(ln.text), isTab = RE_TAB_CAP.test(ln.text);
+    if (!isFig && !isTab) continue;
+    if (ln.size > bodySize + 0.5) continue;
+    if (ln.size > bodySize - 0.3 && !ln.bold && !(isTab && ln.text.length < 12)) continue;
+    caps.push({ ln, kind: isFig ? 'figure' : 'table' });
+  }
+  if (!caps.length) return figs;
+  const capLineSet = new Set();
+
+  for (const c of caps) {
+    // キャプションの続きの行（同じ大きさの文字で、すぐ下に続き、左端がそろっている行）
+    const capLines = [c.ln];
+    let last = c.ln;
+    for (const ln of sorted) {
+      if (ln.top <= last.top + 0.5 || capLines.includes(ln)) continue;
+      const lh = last.bottom - last.top;
+      if (ln.top - last.bottom > lh * 0.9) break;
+      if (Math.abs(ln.size - c.ln.size) > 0.4) continue;
+      if (ln.x0 > c.ln.x1 || ln.x1 < c.ln.x0) continue;               // 横に離れた行は別物
+      // 表の場合：同じ高さに複数の行がある＝表のセルが始まったので終わり
+      const sameRow = sorted.filter(o => Math.abs(o.top - ln.top) < 1).length;
+      if (c.kind === 'table' && sameRow > 1) break;
+      if (Math.abs(ln.x0 - c.ln.x0) > 12 && c.kind === 'table') break;
+      capLines.push(ln); last = ln;
+      if (capLines.length >= 8) break;
+    }
+    capLines.forEach(l => capLineSet.add(l));
+    const capTop = Math.min(...capLines.map(l => l.top));
+    const capBottom = Math.max(...capLines.map(l => l.bottom));
+    const capX0 = Math.min(...capLines.map(l => l.x0)), capX1 = Math.max(...capLines.map(l => l.x1));
+    // 横の範囲：キャプションが中央線をまたぐなら全幅、そうでなければその段
+    let x0, x1;
+    if (capX0 < mid - 10 && capX1 > mid + 10) { x0 = left; x1 = right; }
+    else if ((capX0 + capX1) / 2 < mid) { x0 = left; x1 = mid; }
+    else { x0 = mid; x1 = right; }
+    c.capLines = capLines; c.capTop = capTop; c.capBottom = capBottom; c.x0 = x0; c.x1 = x1;
+    c.caption = capLines.map(l => l.text).join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  const overlapsX = (ln, c) => ln.x1 > c.x0 + 2 && ln.x0 < c.x1 - 2;
+  const isBody = ln => !capLineSet.has(ln) && Math.abs(ln.size - bodySize) <= 0.6 && (ln.x1 - ln.x0) > (pg.w * 0.2);
+  const addFig = (c, top, bottom, x0, x1) => {
+    if (bottom - top < 20) return;                     // 領域が小さすぎるものは図とみなさない
+    const fig = { kind: c.kind, page: pageNo, x0: x0 - 2, x1: x1 + 2, top: top - 2, bottom, caption: c.caption, capTop: c.capTop };
+    figs.push(fig);
+    c.capLines.forEach((l, k) => { l.capOf = fig; l.capStart = k === 0; });
+  };
+
+  // 1) 表：キャプションの下に続く「本文ではない行」のかたまりを表とみなす
+  for (const c of caps.filter(c => c.kind === 'table')) {
+    let lastBottom = c.capBottom, rows = [];
+    for (const ln of sorted) {
+      if (ln.top <= c.capBottom || !overlapsX(ln, c) || c.capLines.includes(ln)) continue;
+      if (isBody(ln) || capLineSet.has(ln)) break;               // 本文や別のキャプションに当たったら終わり
+      if (ln.top - lastBottom > Math.max(18, (ln.bottom - ln.top) * 3)) break;   // 大きな空白で終わり
+      rows.push(ln); lastBottom = Math.max(lastBottom, ln.bottom);
+    }
+    if (!rows.length) continue;
+    // 段をはみ出す広い表：表の行の6割以上で、同じ高さに（本文以外の）行が並んでいれば、それも表の一部とみなす
+    // （たまたま高さがそろった隣の段の図のラベルは取り込まない）
+    const tops = [...new Set(rows.map(r => Math.round(r.top)))];
+    const extra = sorted.filter(ln => !rows.includes(ln) && !isBody(ln) && !capLineSet.has(ln)
+      && tops.some(t => Math.abs(t - ln.top) < 1.5));
+    const matched = tops.filter(t => extra.some(ln => Math.abs(t - ln.top) < 1.5)).length;
+    if (matched >= tops.length * 0.6) rows.push(...extra);
+    addFig(c, c.capBottom + 3,
+      Math.max(...rows.map(l => l.bottom)) + 2,
+      Math.min(...rows.map(l => l.x0)) - 2, Math.max(...rows.map(l => l.x1)) + 6);
+  }
+  const tables = figs.slice();
+
+  // 2) 図：キャプションの上。上にある本文行・別のキャプション・表の下端までを図とみなす
+  for (const c of caps.filter(c => c.kind === 'figure')) {
+    let top = headerBottom;
+    for (const ln of sorted) {
+      if (ln.bottom >= c.capTop || !overlapsX(ln, c)) continue;
+      if (isBody(ln) || (capLineSet.has(ln) && !c.capLines.includes(ln))) top = Math.max(top, ln.bottom + 1);
+    }
+    for (const t of tables) if (t.bottom < c.capTop && t.x1 > c.x0 && t.x0 < c.x1) top = Math.max(top, t.bottom + 1);
+    addFig(c, top, c.capTop - 2, c.x0, c.x1);
+  }
+  // 図の領域の中にある文字は本文から外す
+  for (const ln of lines) {
+    if (ln.capOf) continue;
+    const cy = (ln.top + ln.bottom) / 2, cx = (ln.x0 + ln.x1) / 2;
+    if (figs.some(f => cy > f.top && cy < f.bottom && cx > f.x0 && cx < f.x1)) ln.inFig = true;
+  }
+  return figs;
+}
+
+// 図の領域をページから画像として切り出す（JPEG の data URL）
+async function renderFigureImages(doc, figs, onProgress) {
+  const SCALE = 2;
+  const byPage = new Map();
+  figs.forEach(f => { if (!byPage.has(f.page)) byPage.set(f.page, []); byPage.get(f.page).push(f); });
+  let n = 0;
+  for (const [pno, list] of byPage) {
+    if (onProgress) onProgress(++n, byPage.size);
+    const page = await doc.getPage(pno);
+    const vp = page.getViewport({ scale: SCALE });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    for (const f of list) {
+      const sx = Math.max(0, f.x0 * SCALE), sy = Math.max(0, f.top * SCALE);
+      const sw = Math.min(canvas.width - sx, (f.x1 - f.x0) * SCALE);
+      const sh = Math.min(canvas.height - sy, (f.bottom - f.top) * SCALE);
+      if (sw < 10 || sh < 10) continue;
+      const out = document.createElement('canvas');
+      out.width = Math.round(sw); out.height = Math.round(sh);
+      out.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+      f.img = out.toDataURL('image/jpeg', 0.88);
+    }
+    page.cleanup();
+  }
+}
+
 /* ---- 本文の組み立て ---- */
 
 function buildPaperDoc(pages) {
@@ -958,14 +1133,24 @@ function buildPaperDoc(pages) {
   const repeated = paperRepeatedEdges(pages);
 
   // タイトル検出: 1ページ目上半分で最大フォントの行群
+  // 大きい文字のうち「文字数が最も多いサイズ」をタイトルとする（雑誌名など短い大きな行に負けないように）
   let titleLines = [];
+  const preTitle = new Set();   // 1ページ目でタイトルより上にある行（雑誌名・ヘッダー類）
   if (pages.length && pages[0].lines.length) {
-    let maxSize = 0;
-    for (const ln of pages[0].lines)
-      if (ln.top < pages[0].h * 0.45) maxSize = Math.max(maxSize, ln.size);
-    if (maxSize >= bodySize + 2) {
-      titleLines = pages[0].lines.filter(ln =>
-        Math.abs(ln.size - maxSize) < 0.3 && ln.top < pages[0].h * 0.45);
+    const p0 = pages[0];
+    const bySize = new Map();
+    for (const ln of p0.lines) {
+      if (ln.top >= p0.h * 0.45 || ln.size < bodySize + 2) continue;
+      const k = Math.round(ln.size * 2) / 2;
+      bySize.set(k, (bySize.get(k) || 0) + ln.text.length);
+    }
+    let best = 0, bestN = 0;
+    for (const [k, n] of bySize) if (n > bestN) { bestN = n; best = k; }
+    if (best) {
+      titleLines = p0.lines.filter(ln =>
+        Math.abs(Math.round(ln.size * 2) / 2 - best) < 0.01 && ln.top < p0.h * 0.45);
+      const titleTop = Math.min(...titleLines.map(l => l.top));
+      for (const ln of p0.lines) if (ln.top < titleTop - 1) preTitle.add(ln);
     }
   }
   const titleSet = new Set(titleLines);
@@ -980,14 +1165,29 @@ function buildPaperDoc(pages) {
     merged = cleanInlineP(merged);
     if (merged) out.push(['para', merged]);
     paraLines = [];
+    // 段落が終わったところで、待っていた図を差し込む
+    while (pendingFigs.length) out.push(['figure', pendingFigs.shift()]);
   };
+  const pendingFigs = [];
 
   let inRefs = false;    // References セクション内かどうか
   for (const pg of pages) {
     const ordered = orderPaperLines(pg.lines, pg.w);
     for (const blk of groupPaperBlocks(ordered)) {
+      // 図表のキャプション：その位置で図を「出番待ち」にして、段落の切れ目で差し込む
+      for (const ln of blk.lines) if (ln.capOf && ln.capStart) pendingFigs.push(ln.capOf);
       const lines = blk.lines.filter(ln =>
-        !isHeaderFooterP(ln, pg, repeated) && !titleSet.has(ln));
+        !isHeaderFooterP(ln, pg, repeated) && !titleSet.has(ln) && !preTitle.has(ln)
+        && !RE_COPYRIGHT_P.test(ln.text) && !ln.capOf && !ln.inFig);
+      // "a b s t r a c t" のような字間を空けた見出しを詰める
+      for (const ln of lines) {
+        if (/^(?:\S ){4,}\S$/.test(ln.text)) {
+          const w = ln.text.replace(/ /g, '');
+          ln.text = /^abstract$/i.test(w) ? 'Abstract' : w;
+          if (/^articleinfo$/i.test(w)) ln.text = '';
+        }
+      }
+      for (let k = lines.length - 1; k >= 0; k--) if (!lines[k].text) lines.splice(k, 1);
       if (!lines.length) continue;
       // 図表キャプションブロックは丸ごと除去
       if (RE_CAPTION_P.test(lines[0].text) && lines[0].size <= bodySize + 0.5) continue;
@@ -1053,6 +1253,7 @@ function buildPaperDoc(pages) {
     }
   }
   flushPara();
+  while (pendingFigs.length) out.push(['figure', pendingFigs.shift()]);
 
   // 連続する数式領域を1つにまとめ、断片だけの段落を除去する
   const merged = [];
@@ -1076,16 +1277,24 @@ function buildPaperDoc(pages) {
     }
   }
 
-  // 出力文字列の生成（見出しの前後に空行、数式は出力しない）
-  const parts = [];
-  if (titleLines.length) {
-    parts.push(titleLines.map(l => l.text).join(' '));
-    parts.push('');
+  // 構造つきの要素列を作る（タイトル・見出し・段落・図。数式は出力しない）
+  const items = [];
+  if (titleLines.length) items.push({ type: 'title', text: titleLines.map(l => l.text).join(' ') });
+  for (const [kind, val] of merged) {
+    if (kind === 'heading') items.push({ type: 'heading', text: val });
+    else if (kind === 'para') items.push({ type: 'para', text: val });
+    else if (kind === 'figure') items.push({ type: 'figure', kind: val.kind, caption: val.caption, img: val.img || null });
   }
-  for (const [kind, text] of merged) {
-    if (kind === 'heading') parts.push('', text, '');
-    else if (kind === 'eq') { /* 数式は出力しない */ }
-    else parts.push(text, '');
+  return items;
+}
+
+// 構造つき要素列 → 入力欄に表示する確認用テキスト
+function paperItemsToText(items) {
+  const parts = [];
+  for (const it of items) {
+    if (it.type === 'figure') parts.push('', `［${it.kind === 'table' ? '表' : '図'}］ ${it.caption}`, '');
+    else if (it.type === 'heading' || it.type === 'title') parts.push('', it.text, '');
+    else parts.push(it.text, '');
   }
   // 連続空行を1つにまとめる
   const result = [];
@@ -1110,6 +1319,8 @@ async function extractPaperText(file, onProgress) {
     if (onProgress) onProgress(p, doc.numPages);
     const page = await doc.getPage(p);
     const vp = page.getViewport({ scale: 1 });
+    // フォント情報（太字・斜体の判定に使う）を読み込ませるため、描画命令を一度取得する
+    try { await page.getOperatorList(); } catch (e) {}
     const tc = await page.getTextContent();
     const boldCache = new Map();
     pages.push({
@@ -1118,6 +1329,16 @@ async function extractPaperText(file, onProgress) {
       h: vp.height
     });
     page.cleanup();
+  }
+  // 図・表の領域を見つけて画像として切り出す
+  const bodySize = paperBodySize(pages);
+  const repeated = paperRepeatedEdges(pages);
+  const figs = [];
+  pages.forEach((pg, k) => figs.push(...detectPaperFigures(pg, bodySize, repeated, k + 1)));
+  if (figs.length) {
+    try {
+      await renderFigureImages(doc, figs, (n, total) => { if (onProgress) onProgress(n, total, '図を切り出し中'); });
+    } catch (e) { console.warn('図の切り出しに失敗しました', e); }
   }
   return buildPaperDoc(pages);
 }
@@ -1130,11 +1351,16 @@ async function importFile(file) {
     if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
       status.textContent = 'PDF用ライブラリを読み込み中…';
       let text = null;
+      paperDoc = null;
       if ($('#paperMode').checked) {
         try {
-          text = await extractPaperText(file, (p, n) => {
-            status.textContent = `論文PDFを解析中… ${p} / ${n} ページ`;
+          const items = await extractPaperText(file, (p, n, what) => {
+            status.textContent = `${what || '論文PDFを解析中'}… ${p} / ${n}`;
           });
+          if (items.some(it => it.type === 'para')) {
+            text = paperItemsToText(items);
+            paperDoc = { items, text };
+          }
         } catch (err) {
           console.warn('論文PDFモードでの解析に失敗したため、通常モードで再試行します', err);
           text = null;
@@ -1147,8 +1373,15 @@ async function importFile(file) {
         text = cleanupText(raw);
       }
       $('#enInput').value = text;
+      if (paperDoc) {
+        const nf = paperDoc.items.filter(it => it.type === 'figure').length;
+        status.textContent = `✓ ${file.name} を読み込みました（図表 ${nf} 点）。`;
+        startReader();   // PDF は構造（見出し・段落・図）を保ったまま、そのまま対訳ビューを開く
+        return;
+      }
       status.textContent = `✓ ${file.name} を読み込み、整形しました。内容を確認して「対訳ビューを開く」を押してください。`;
     } else {
+      paperDoc = null;
       $('#enInput').value = await file.text();
       status.textContent = `✓ ${file.name} を読み込みました。`;
     }
@@ -1160,14 +1393,28 @@ async function importFile(file) {
 
 /* ================= build & render ================= */
 
-function buildDoc(enText, jaText) {
-  lastEnText = enText; lastJaText = jaText || '';
-  const enPars = splitParagraphs(enText);
-  paragraphs = enPars.map(p => {
-    const par = { en: p, sents: splitParagraphSentences(p), ja: null, groups: null, failed: false };
-    par.heading = isHeadingPar(par);
-    return par;
-  });
+// items があれば（PDF の構造つき読み込み）その構造をそのまま使い、なければテキストから段落を推定する
+function buildDoc(enText, jaText, items) {
+  lastEnText = enText; lastJaText = jaText || ''; lastItems = items || null;
+  const mk = (en, extra) => ({ en, sents: splitParagraphSentences(en), ja: null, groups: null, failed: false, heading: false, ...extra });
+  let enPars;
+  if (items) {
+    paragraphs = items.map(it => {
+      if (it.type === 'title') return mk(it.text, { heading: true, title: true });
+      if (it.type === 'heading') return mk(it.text, { heading: true });
+      // 図：キャプションは訳すが読み上げない
+      if (it.type === 'figure') return mk(it.caption || '', { figure: it, noRead: true });
+      return mk(it.text);
+    });
+    enPars = paragraphs;
+  } else {
+    enPars = splitParagraphs(enText);
+    paragraphs = enPars.map(p => {
+      const par = mk(p);
+      par.heading = isHeadingPar(par);
+      return par;
+    });
+  }
 
   const warn = $('#warnBanner');
   warn.style.display = 'none';
@@ -1188,8 +1435,8 @@ function buildDoc(enText, jaText) {
 
   flat = [];
   paragraphs.forEach((par, pi) => {
-    par.s0 = flat.length;
-    par.sents.forEach(s => flat.push({ p: pi, text: s.text }));
+    par.s0 = par.noRead ? -1 : flat.length;
+    if (!par.noRead) par.sents.forEach(s => flat.push({ p: pi, text: s.text }));
   });
 
   detectChapters();
@@ -1321,7 +1568,7 @@ function detectChapters() {
     for (let pi = sp.start; pi < sp.end; pi++) parChap[pi] = ci;
   });
   let idx = 0;
-  paragraphs.forEach((p, pi) => p.sents.forEach(() => { sentChap[idx++] = parChap[pi]; }));
+  paragraphs.forEach((p, pi) => { if (!p.noRead) p.sents.forEach(() => { sentChap[idx++] = parChap[pi]; }); });
   chapters.forEach((ch, ci) => { ch.startSent = sentChap.indexOf(ci); });
 }
 
@@ -1389,8 +1636,8 @@ function buildEnSents(container, par, from, to) {
     const s = par.sents[si];
     if (s.br && si > from) container.appendChild(el('br'));
     else if (si > from) container.append(' ');
-    const span = el('span', 'sent');
-    span.dataset.i = par.s0 + si;
+    const span = el('span', par.noRead ? 'sent static' : 'sent');
+    if (!par.noRead) span.dataset.i = par.s0 + si;
     span.textContent = s.text;
     container.appendChild(span);
   }
@@ -1400,9 +1647,24 @@ function buildEnSents(container, par, from, to) {
 // 自動翻訳では「英文1文 → その訳」を交互に並べる（訳が複数文にまたがる場合だけまとめる）。
 function buildParEl(par, pi) {
   const vertical = layout === 'vertical';
-  const wrap = el('div', (vertical ? 'par' : 'rows') + (par.heading ? ' heading' : ''));
+  const wrap = el('div', (vertical ? 'par' : 'rows') + (par.heading ? ' heading' : '')
+    + (par.title ? ' title' : '') + (par.figure ? ' figure' : ''));
   wrap.dataset.p = pi;
   wrap.dataset.c = parChap[pi];
+  // 図・表：切り出した画像を置き、その下にキャプションの対訳を並べる
+  if (par.figure) {
+    const box = el('div', 'fig-img');
+    if (par.figure.img) {
+      const img = el('img');
+      img.src = par.figure.img;
+      img.alt = par.figure.caption || '';
+      img.loading = 'lazy';
+      box.appendChild(img);
+    } else {
+      box.innerHTML = '<span class="muted">（図の画像は保存容量の都合で復元できませんでした。PDFを読み込み直すと表示されます）</span>';
+    }
+    wrap.appendChild(box);
+  }
 
   // 対訳の単位（グループ）：手動モードは段落まるごと、自動翻訳は訳文との対応で決まる
   let groups;
@@ -1739,10 +2001,19 @@ function saveSessionSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(sav
 function saveSession() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
-      mode, enText: lastEnText, jaText: lastJaText,
+      mode, enText: lastEnText, jaText: lastJaText, items: lastItems,
       parGroups: paragraphs.map(p => p.groups)
     }));
-  } catch (e) { /* 容量超過などは無視 */ }
+  } catch (e) {
+    // 図の画像で容量を超えた場合は、画像を除いて保存し直す
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        mode, enText: lastEnText, jaText: lastJaText,
+        items: lastItems && lastItems.map(it => it.type === 'figure' ? { ...it, img: null } : it),
+        parGroups: paragraphs.map(p => p.groups)
+      }));
+    } catch (e2) { /* それでも無理なら保存しない */ }
+  }
 }
 
 function restoreSession() {
@@ -1750,7 +2021,7 @@ function restoreSession() {
   try { data = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { return false; }
   if (!data || !data.enText) return false;
   mode = data.mode || 'auto';
-  buildDoc(data.enText, data.jaText || '');
+  buildDoc(data.enText, data.jaText || '', Array.isArray(data.items) ? data.items : null);
   if (mode === 'auto' && Array.isArray(data.parGroups) && data.parGroups.length === paragraphs.length) {
     paragraphs.forEach((p, i) => {
       const g = data.parGroups[i];
@@ -1811,7 +2082,9 @@ function startReader() {
   }
   tts.stop();
   tts.cur = -1;
-  buildDoc(en, jaText);
+  // PDF を読み込んだまま入力欄を編集していなければ、構造（見出し・段落・図）をそのまま使う
+  const useItems = mode === 'auto' && paperDoc && $('#enInput').value === paperDoc.text ? paperDoc.items : null;
+  buildDoc(en, jaText, useItems);
   render();
   showReader();
   saveSession();
@@ -1868,7 +2141,7 @@ Listening plays an equally important role. When you hear a sentence read aloud w
 $('#doc').addEventListener('click', e => {
   const failedBox = e.target.closest('.failed[data-jp]');
   if (failedBox) { retryOne(parseInt(failedBox.dataset.jp, 10)); return; }
-  const span = e.target.closest('.sent');
+  const span = e.target.closest('.sent[data-i]');
   if (!span) return;
   tts.playFrom(parseInt(span.dataset.i, 10));
 });
