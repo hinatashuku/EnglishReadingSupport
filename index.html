@@ -1930,12 +1930,56 @@ async function translateParagraphDeepL(par, pi) {
   return out.map(ja => ({ n: 1, ja }));
 }
 
+
+/* ---- 訳のキャッシュ（同じ段落は二度と送らない＝文字数・トークンの節約） ----
+ * 「翻訳エンジン＋段落の原文」をキーに、訳をこの端末の localStorage に保存する。
+ * 同じPDFを読み込み直したときや、別の文書に同じ段落があるときは、保存済みの訳を使う。
+ * 容量が大きくなりすぎたら、古いものから消す。 */
+const TCACHE_KEY = 'enreader.tcache.v1';
+const TCACHE_MAX_BYTES = 2500000;
+let tcache = null;
+function tcacheLoad() {
+  if (tcache) return tcache;
+  try { tcache = JSON.parse(localStorage.getItem(TCACHE_KEY)) || {}; } catch (e) { tcache = {}; }
+  return tcache;
+}
+function tcacheKey(par) {
+  // 文の区切り方も含めてキーにする（区切りが変わったら訳し直す）
+  return engine + '|' + par.sents.map(s => (s.br ? '\n' : '') + s.text).join('␞');
+}
+function tcacheGet(par) {
+  const e = tcacheLoad()[tcacheKey(par)];
+  if (!e || !Array.isArray(e.g) || e.g.reduce((n, x) => n + x.n, 0) !== par.sents.length) return null;
+  e.t = Date.now();
+  return e.g;
+}
+let tcacheSaveTimer = null;
+function tcachePut(par, groups) {
+  tcacheLoad()[tcacheKey(par)] = { g: groups, t: Date.now() };
+  clearTimeout(tcacheSaveTimer);
+  tcacheSaveTimer = setTimeout(() => {
+    let json = JSON.stringify(tcache);
+    if (json.length > TCACHE_MAX_BYTES) {           // 古いものから半分ほど消す
+      const keys = Object.keys(tcache).sort((a, b) => tcache[a].t - tcache[b].t);
+      keys.slice(0, Math.ceil(keys.length / 2)).forEach(k => delete tcache[k]);
+      json = JSON.stringify(tcache);
+    }
+    try { localStorage.setItem(TCACHE_KEY, json); } catch (e) { /* 容量不足は無視 */ }
+  }, 1000);
+}
+
 let transToken = 0;
 async function translateAll() {
   const token = ++transToken;
   lastTransError = '';
   const jobs = [];
-  paragraphs.forEach((p, i) => { if (!p.groups) jobs.push(i); });
+  let cached = 0;
+  paragraphs.forEach((p, i) => {
+    if (p.groups) return;
+    const g = tcacheGet(p);
+    if (g) { p.groups = g; p.failed = false; cached++; rerenderPar(i); }
+    else jobs.push(i);
+  });
   const total = paragraphs.length;
   let done = total - jobs.length;
   const status = $('#transStatus');
@@ -1951,6 +1995,7 @@ async function translateAll() {
         const groups = await translateParagraph(par, i);
         if (token !== transToken) return;
         par.groups = groups; par.failed = false;
+        tcachePut(par, groups);
       } catch (e) {
         if (token !== transToken) return;
         par.failed = true;
@@ -1967,10 +2012,11 @@ async function translateAll() {
   const failed = paragraphs.filter(p => p.failed).length;
   if (failed) setStatus(`⚠ ${failed} 段落の翻訳に失敗（赤い箇所をクリックで再試行）${lastTransError ? '：' + lastTransError : ''}`, true);
   else if (engine === 'deepl') {
-    setStatus('翻訳完了（DeepL）');
-    deeplUsage().then(u => { if (token === transToken && u) setStatus(`翻訳完了（DeepL・今月 ${u}）`); }).catch(() => {});
+    const note = cached ? `・${cached}段落は保存済みの訳` : '';
+    setStatus(`翻訳完了（DeepL${note}）`);
+    deeplUsage().then(u => { if (token === transToken && u) setStatus(`翻訳完了（DeepL${note}・今月 ${u}）`); }).catch(() => {});
   }
-  else { setStatus('翻訳完了'); setTimeout(() => { if (token === transToken) setStatus(''); }, 4000); }
+  else { setStatus(cached ? `翻訳完了（${cached}段落は保存済みの訳）` : '翻訳完了'); setTimeout(() => { if (token === transToken) setStatus(''); }, 4000); }
   saveSessionSoon();
 }
 
@@ -1978,7 +2024,7 @@ async function retryOne(pi) {
   const par = paragraphs[pi];
   par.failed = false;
   rerenderPar(pi);
-  try { par.groups = await translateParagraph(par, pi); }
+  try { par.groups = await translateParagraph(par, pi); tcachePut(par, par.groups); }
   catch (e) { par.failed = true; }
   rerenderPar(pi);
   saveSessionSoon();
