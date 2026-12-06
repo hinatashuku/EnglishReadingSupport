@@ -260,15 +260,18 @@
   </div>
   <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;段落と改行はそのまま表示されます。PDFからコピーして改行が崩れたテキストは、自動で整えます。"></textarea>
 
+  <!-- 訳文を自分で貼り付けるモードは、使う人がいないため一旦非表示（機能は残してある。style を外せば復活） -->
+  <div id="modeWrap" style="display:none">
   <label class="head">日本語訳の用意のしかた</label>
   <div class="mode-row">
     <label><input type="radio" name="mode" value="auto" checked> 自動翻訳する（ネット接続が必要）</label>
     <label><input type="radio" name="mode" value="manual"> 自分で訳文を貼り付ける（DeepL・ChatGPT訳など）</label>
   </div>
-  <p class="hint">段落ごとにまとめて翻訳してから一文ずつに割り当てるので、短く区切って読めて、訳も文脈に沿った自然なものになります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
+  </div>
+  <p class="hint" style="margin-top:22px">段落ごとにまとめて翻訳してから一文ずつに割り当てるので、短く区切って読めて、訳も文脈に沿った自然なものになります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
 
   <div id="engineWrap">
-    <label class="head">翻訳エンジン（自動翻訳のとき）</label>
+    <label class="head">翻訳エンジン</label>
     <div class="mode-row">
       <label><input type="radio" name="engine" value="google" checked> Google翻訳（無料・設定不要・非公式なので止まる可能性あり）</label>
       <label><input type="radio" name="engine" value="deepl"> DeepL（自分のAPIキーを使う・新規登録の無料枠は1回限り100万文字）</label>
