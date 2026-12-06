@@ -98,6 +98,11 @@
   .clean-row .row-line { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
   .clean-row label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .btn.small { padding: 4px 10px; font-size: 12.5px; }
+  .deepl-box { display: none; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+  .deepl-box.on { display: block; }
+  .small-label { display: block; font-size: 12.5px; color: var(--muted); margin: 8px 0 4px; }
+  .text-in { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 14px; font-family: inherit; }
+  .btn-row.tight { margin-top: 10px; }
   .site-foot { margin-top: 48px; font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 16px; }
   .site-foot a { color: var(--muted); }
   .site-foot a:hover { color: var(--accent); }
@@ -269,10 +274,29 @@
 
   <label class="head">日本語訳の用意のしかた</label>
   <div class="mode-row">
-    <label><input type="radio" name="mode" value="auto" checked> 自動翻訳する（Google翻訳・ネット接続が必要）</label>
+    <label><input type="radio" name="mode" value="auto" checked> 自動翻訳する（ネット接続が必要）</label>
     <label><input type="radio" name="mode" value="manual"> 自分で訳文を貼り付ける（DeepL・ChatGPT訳など）</label>
   </div>
   <p class="hint">段落ごとにまとめて翻訳してから一文ずつに割り当てるので、短く区切って読めて、訳も文脈に沿った自然なものになります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
+
+  <div id="engineWrap">
+    <label class="head">翻訳エンジン（自動翻訳のとき）</label>
+    <div class="mode-row">
+      <label><input type="radio" name="engine" value="google" checked> Google翻訳（無料・設定不要・非公式なので止まる可能性あり）</label>
+      <label><input type="radio" name="engine" value="deepl"> DeepL（自分のAPIキーを使う・無料枠は月50万文字）</label>
+    </div>
+    <div id="deeplBox" class="deepl-box">
+      <label class="small-label" for="deeplUrl">中継スクリプトのURL（Google Apps Script の「ウェブアプリ」URL）</label>
+      <input type="url" id="deeplUrl" class="text-in" placeholder="https://script.google.com/macros/s/……/exec" autocomplete="off">
+      <label class="small-label" for="deeplToken">合言葉（スクリプトの ACCESS_TOKEN と同じもの）</label>
+      <input type="password" id="deeplToken" class="text-in" autocomplete="off">
+      <div class="btn-row tight">
+        <button id="deeplTest" class="btn small">接続テスト・残り文字数を確認</button>
+        <span id="deeplStatus" class="hint"></span>
+      </div>
+      <p class="hint">DeepL はブラウザから直接呼べないため、自分の Google アカウントに置いた中継スクリプトを通します。設定手順は <a href="tools/deepl-setup.md" target="_blank" rel="noopener">tools/deepl-setup.md</a> を見てください。APIキーはこのページには保存されません。</p>
+    </div>
+  </div>
 
   <div id="jaInputWrap">
     <label class="head" for="jaInput">日本語訳（英文と同じ段落構成で貼り付けてください）</label>
@@ -287,7 +311,7 @@
 
   <footer class="site-foot">
     <a href="privacy.html">プライバシーポリシー・免責事項</a>
-    <span> ｜ 入力したテキストやPDFがサーバーに保存されることはありません（翻訳時に段落単位でGoogle翻訳へ送信されます）。</span>
+    <span> ｜ 入力したテキストやPDFがサーバーに保存されることはありません（翻訳時に、選んだ翻訳エンジン（Google翻訳、または自分で設定したDeepL）へ段落単位で送信されます）。</span>
   </footer>
 </section>
 
@@ -1762,7 +1786,8 @@ function alignGroups(sents, segs) {
   return groups;
 }
 
-async function translateParagraph(par) {
+async function translateParagraph(par, pi) {
+  if (engine === 'deepl') return translateParagraphDeepL(par, pi);
   // 長い段落は文の切れ目で 1500 文字程度ずつに分けて送る
   const chunks = [];
   let cur = [], len = 0;
@@ -1779,9 +1804,74 @@ async function translateParagraph(par) {
   return groups;
 }
 
+
+/* ---- DeepL（Google Apps Script の中継スクリプト経由） ----
+ * 段落の各文を配列で送り、段落とその前後を context（課金されない）として渡す。
+ * これで「訳は文脈に沿う」「英文1文と訳1文がきっちり対応する」の両方を満たせる。 */
+let engine = 'google';
+let lastTransError = '';
+const DEEPL_KEY = 'enreader.deepl.v1';
+
+function loadDeeplConf() {
+  try { return JSON.parse(localStorage.getItem(DEEPL_KEY)) || {}; } catch (e) { return {}; }
+}
+function saveDeeplConf() {
+  try {
+    localStorage.setItem(DEEPL_KEY, JSON.stringify({
+      engine: document.querySelector('input[name="engine"]:checked').value,
+      url: $('#deeplUrl').value.trim(), token: $('#deeplToken').value
+    }));
+  } catch (e) {}
+}
+
+async function deeplCall(payload) {
+  const conf = loadDeeplConf();
+  if (!conf.url) throw new Error('中継スクリプトのURLが未設定です');
+  for (let attempt = 0; ; attempt++) {
+    // Content-Type を text/plain にすると、ブラウザの事前確認（preflight）なしで Apps Script に送れる
+    const res = await fetch(conf.url, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ...payload, token: conf.token || '' })
+    });
+    if (!res.ok) throw new Error('中継スクリプト HTTP ' + res.status);
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    if (data.status === 429 || data.status >= 500) {          // 混雑：少し待って再試行
+      if (attempt >= 3) throw new Error('DeepL が混雑しています（' + data.status + '）');
+      await new Promise(r => setTimeout(r, 1000 * 2 ** attempt));
+      continue;
+    }
+    if (data.status === 456) throw new Error('今月の DeepL 無料枠（文字数）を使い切りました');
+    if (data.status === 403) throw new Error('DeepL の APIキーが正しくありません');
+    if (data.status !== 200) throw new Error('DeepL エラー ' + data.status + (data.body && data.body.message ? '：' + data.body.message : ''));
+    return data.body;
+  }
+}
+
+async function deeplUsage() {
+  const b = await deeplCall({ action: 'usage' });
+  if (!b || b.character_limit == null) return '';
+  return `${b.character_count.toLocaleString()} / ${b.character_limit.toLocaleString()} 文字`;
+}
+
+async function translateParagraphDeepL(par, pi) {
+  // 文脈：前の段落・この段落・次の段落（見出しと図は除く）。context は課金対象外
+  const near = k => (paragraphs[k] && !paragraphs[k].figure) ? paragraphs[k].en : '';
+  const context = [near(pi - 1), par.en, near(pi + 1)].filter(Boolean).join('\n\n').slice(0, 6000);
+  const texts = par.sents.map(s => s.text);
+  const out = [];
+  for (let k = 0; k < texts.length; k += 40) {            // 1回の送信は40文まで
+    const body = await deeplCall({ text: texts.slice(k, k + 40), context, target_lang: 'JA' });
+    if (!body.translations) throw new Error('DeepL の応答が不正です');
+    out.push(...body.translations.map(t => t.text));
+  }
+  return out.map(ja => ({ n: 1, ja }));
+}
+
 let transToken = 0;
 async function translateAll() {
   const token = ++transToken;
+  lastTransError = '';
   const jobs = [];
   paragraphs.forEach((p, i) => { if (!p.groups) jobs.push(i); });
   const total = paragraphs.length;
@@ -1796,12 +1886,13 @@ async function translateAll() {
       const i = jobs.shift();
       const par = paragraphs[i];
       try {
-        const groups = await translateParagraph(par);
+        const groups = await translateParagraph(par, i);
         if (token !== transToken) return;
         par.groups = groups; par.failed = false;
       } catch (e) {
         if (token !== transToken) return;
         par.failed = true;
+        lastTransError = e && e.message ? e.message : String(e);
       }
       rerenderPar(i);
       done++;
@@ -1812,7 +1903,11 @@ async function translateAll() {
   await Promise.all(workers);
   if (token !== transToken) return;
   const failed = paragraphs.filter(p => p.failed).length;
-  if (failed) setStatus(`⚠ ${failed} 段落の翻訳に失敗（赤い箇所をクリックで再試行）`, true);
+  if (failed) setStatus(`⚠ ${failed} 段落の翻訳に失敗（赤い箇所をクリックで再試行）${lastTransError ? '：' + lastTransError : ''}`, true);
+  else if (engine === 'deepl') {
+    setStatus('翻訳完了（DeepL）');
+    deeplUsage().then(u => { if (token === transToken && u) setStatus(`翻訳完了（DeepL・今月 ${u}）`); }).catch(() => {});
+  }
   else { setStatus('翻訳完了'); setTimeout(() => { if (token === transToken) setStatus(''); }, 4000); }
   saveSessionSoon();
 }
@@ -1821,7 +1916,7 @@ async function retryOne(pi) {
   const par = paragraphs[pi];
   par.failed = false;
   rerenderPar(pi);
-  try { par.groups = await translateParagraph(par); }
+  try { par.groups = await translateParagraph(par, pi); }
   catch (e) { par.failed = true; }
   rerenderPar(pi);
   saveSessionSoon();
@@ -2021,7 +2116,7 @@ function saveSessionSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(sav
 function saveSession() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
-      mode, enText: lastEnText, jaText: lastJaText, items: lastItems,
+      mode, engine, enText: lastEnText, jaText: lastJaText, items: lastItems,
       parGroups: paragraphs.map(p => p.groups)
     }));
   } catch (e) {
@@ -2041,6 +2136,7 @@ function restoreSession() {
   try { data = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { return false; }
   if (!data || !data.enText) return false;
   mode = data.mode || 'auto';
+  engine = data.engine || 'google';
   buildDoc(data.enText, data.jaText || '', Array.isArray(data.items) ? data.items : null);
   if (mode === 'auto' && Array.isArray(data.parGroups) && data.parGroups.length === paragraphs.length) {
     paragraphs.forEach((p, i) => {
@@ -2091,6 +2187,11 @@ function startReader() {
   let en = $('#enInput').value.trim();
   if (!en) { alert('英文を入力してください。'); return; }
   mode = document.querySelector('input[name="mode"]:checked').value;
+  engine = document.querySelector('input[name="engine"]:checked').value;
+  if (mode === 'auto' && engine === 'deepl' && !loadDeeplConf().url) {
+    alert('DeepL を使うには、中継スクリプトのURLを入力してください（または Google翻訳を選んでください）。');
+    return;
+  }
   let jaText = $('#jaInput').value;
   if (mode === 'manual' && !jaText.trim()) {
     alert('手動モードでは日本語訳を貼り付けてください。');
@@ -2114,6 +2215,28 @@ function startReader() {
 /* ================= events ================= */
 
 $('#startBtn').addEventListener('click', startReader);
+
+/* ---- 翻訳エンジン（Google / DeepL）の設定 ---- */
+{
+  const conf = loadDeeplConf();
+  if (conf.engine === 'deepl') document.querySelector('input[name="engine"][value="deepl"]').checked = true;
+  $('#deeplUrl').value = conf.url || '';
+  $('#deeplToken').value = conf.token || '';
+  const sync = () => {
+    $('#deeplBox').classList.toggle('on', document.querySelector('input[name="engine"]:checked').value === 'deepl');
+    $('#engineWrap').style.display = document.querySelector('input[name="mode"]:checked').value === 'auto' ? '' : 'none';
+  };
+  sync();
+  $$('input[name="engine"], input[name="mode"]').forEach(r => r.addEventListener('change', () => { sync(); saveDeeplConf(); }));
+  ['#deeplUrl', '#deeplToken'].forEach(id => $(id).addEventListener('change', saveDeeplConf));
+  $('#deeplTest').addEventListener('click', async () => {
+    saveDeeplConf();
+    const st = $('#deeplStatus');
+    st.textContent = '確認中…';
+    try { st.textContent = '✓ 接続できました。今月の使用量：' + (await deeplUsage()); }
+    catch (e) { st.textContent = '✗ ' + (e && e.message ? e.message : e); }
+  });
+}
 $('#backBtn').addEventListener('click', showSetup);
 
 /* ---- ファイル読み込み・整形 ---- */
