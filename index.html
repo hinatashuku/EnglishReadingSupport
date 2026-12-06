@@ -17,9 +17,9 @@
     --border: #e4e4e0;
     --accent: #2563eb;
     --accent-text: #ffffff;
-    --active-bg: #dbeafe;
-    --active-edge: #2563eb;
-    --hover-bg: #fef3c7;
+    --active-bg: #fff1a8;     /* 読み上げ中の文：薄い黄色の蛍光ペン */
+    --active-edge: #e3c24a;
+    --hover-bg: #ecece8;
     --failed: #dc2626;
     --read-size: 17px;
     --shadow: 0 1px 3px rgba(0,0,0,.08);
@@ -37,12 +37,23 @@
       --border: #2c2c34;
       --accent: #5b8def;
       --accent-text: #0d1220;
-      --active-bg: #23375f;
-      --active-edge: #5b8def;
-      --hover-bg: #4a3d16;
+      --active-bg: rgba(250, 214, 80, .20);
+      --active-edge: #c9a93f;
+      --hover-bg: #26262e;
       --failed: #f87171;
       --shadow: 0 1px 3px rgba(0,0,0,.4);
     }
+  }
+  /* ハイライト色の切り替え（プレイヤーの「色」で選択） */
+  :root[data-hl="green"] { --active-bg: #dcf2d3; --active-edge: #77bd63; }
+  :root[data-hl="pink"]  { --active-bg: #fde2ec; --active-edge: #e08aa8; }
+  :root[data-hl="gray"]  { --active-bg: #e6e6e1; --active-edge: #a1a1aa; }
+  :root[data-hl="blue"]  { --active-bg: #dbeafe; --active-edge: #2563eb; }
+  @media (prefers-color-scheme: dark) {
+    :root[data-hl="green"] { --active-bg: rgba(120, 200, 110, .18); --active-edge: #6fae62; }
+    :root[data-hl="pink"]  { --active-bg: rgba(240, 140, 175, .18); --active-edge: #c97d98; }
+    :root[data-hl="gray"]  { --active-bg: rgba(255, 255, 255, .10); --active-edge: #8a8a94; }
+    :root[data-hl="blue"]  { --active-bg: #23375f; --active-edge: #5b8def; }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
@@ -154,11 +165,19 @@
   }
   .ja-line {
     font-size: calc(var(--read-size) * 0.93);
-    margin-top: 3px; padding-left: 12px;
+    margin-top: 8px; padding-left: 12px;
     border-left: 2px solid var(--border);
+    white-space: pre-line;
   }
-  .ja-line .pending { color: var(--muted); }
-  .par.active-par { background: color-mix(in srgb, var(--active-bg) 30%, transparent); }
+  .par.active-par { background: color-mix(in srgb, var(--active-bg) 25%, transparent); }
+  .par.heading { border-bottom: none; padding-top: 28px; padding-bottom: 6px; }
+  .par.heading .en-line, .row.heading .en-cell {
+    font-family: inherit; font-weight: 700; font-size: calc(var(--read-size) * 1.18);
+  }
+  .par.heading .ja-line { border-left: none; padding-left: 0; margin-top: 0; color: var(--muted); font-weight: 600; }
+  .row.heading .ja-cell { font-weight: 600; color: var(--muted); }
+  .pending { color: var(--muted); }
+  [data-jp].failed { color: var(--failed); text-decoration: underline dotted; cursor: pointer; }
 
   /* 左右対訳レイアウト */
   .row {
@@ -171,13 +190,15 @@
     font-family: Georgia, "Times New Roman", "Hiragino Mincho ProN", serif;
     border-right: 1px solid var(--border); padding-right: 24px;
   }
-  .ja-cell { color: var(--text); }
-  .ja-cell .pending { color: var(--muted); }
+  .ja-cell { color: var(--text); white-space: pre-line; }
   .sent { border-radius: 4px; padding: 1px 2px; margin: -1px -2px; cursor: pointer; transition: background .12s; }
   .sent:hover, .sent.hl { background: var(--hover-bg); }
-  .sent.active { background: var(--active-bg); box-shadow: -3px 0 0 var(--active-edge); }
-  .sent.failed { color: var(--failed); text-decoration: underline dotted; }
-  .ja-cell.active-par, .en-cell.active-par { background: color-mix(in srgb, var(--active-bg) 30%, transparent); }
+  .sent.active { background: var(--active-bg); box-shadow: inset 0 -2px 0 var(--active-edge); }
+  .ja-cell.active-par, .en-cell.active-par { background: color-mix(in srgb, var(--active-bg) 25%, transparent); }
+  #hlSel {
+    background: var(--panel); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 13px;
+  }
 
   #noTTS {
     display: none; position: fixed; bottom: calc(var(--adbar-h) + 12px); left: 50%; transform: translateX(-50%);
@@ -212,7 +233,7 @@
 <!-- ================= setup screen ================= -->
 <section id="setup">
   <h1>📖 English Reader</h1>
-  <p class="subtitle">英語論文のPDFや英文テキストを読み込むと、一文ごとに「英文 → 日本語訳」を並べて表示し、文単位で読み上げます。二段組PDFの読み順復元・引用番号や数式の除去にも対応。すべてブラウザ内で動作し、アカウント登録は不要です。</p>
+  <p class="subtitle">英語論文のPDFや英文テキストを読み込むと、段落ごとに「英文 → 日本語訳」を交互に表示し、文単位で読み上げます。二段組PDFの読み順復元・引用番号や数式の除去にも対応。すべてブラウザ内で動作し、アカウント登録は不要です。</p>
 
   <label class="head" for="enInput">英文（貼り付け、または PDF / テキストファイルを読み込み）</label>
   <div class="file-row">
@@ -220,13 +241,13 @@
     <input type="file" id="fileInput" accept=".pdf,.txt,application/pdf,text/plain" hidden>
     <span id="fileStatus">ファイルはこの画面にドラッグ＆ドロップでも読み込めます</span>
   </div>
-  <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;PDFからのコピペで崩れた改行・行末ハイフン・ページ番号などは、自動整形で修正されます。"></textarea>
+  <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;段落と改行はそのまま表示されます。PDFからのコピペで崩れている場合は、下の「整形」をオンにしてください。"></textarea>
   <div class="clean-row">
     <div class="row-line">
       <label><input type="checkbox" id="paperMode" checked> 論文PDFモード（二段組の読み順復元・図表キャプション / 数式 / 引用番号 / ヘッダーの除去）</label>
     </div>
     <div class="row-line">
-      <label><input type="checkbox" id="autoClean" checked> 開始時に自動整形する（改行の結合・行末ハイフン・ページ番号/ヘッダーの除去）</label>
+      <label><input type="checkbox" id="autoClean"> PDFからコピーした崩れたテキストを開始時に整形する（改行の結合・行末ハイフン・ページ番号/ヘッダーの除去）</label>
       <button id="cleanBtn" class="btn small">今すぐ整形して確認</button>
     </div>
   </div>
@@ -236,7 +257,7 @@
     <label><input type="radio" name="mode" value="auto" checked> 自動翻訳する（Google翻訳・ネット接続が必要）</label>
     <label><input type="radio" name="mode" value="manual"> 自分で訳文を貼り付ける（DeepL・ChatGPT訳など）</label>
   </div>
-  <p class="hint">自動翻訳では文ごとに翻訳するため、左右の文どうしが正確に対応します。手動貼り付けでは段落単位で対応します。</p>
+  <p class="hint">段落ごとにまとめて翻訳するので、文脈がつながった自然な訳になります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
 
   <div id="jaInputWrap">
     <label class="head" for="jaInput">日本語訳（英文と同じ段落構成で貼り付けてください）</label>
@@ -251,7 +272,7 @@
 
   <footer class="site-foot">
     <a href="privacy.html">プライバシーポリシー・免責事項</a>
-    <span> ｜ 入力したテキストやPDFがサーバーに保存されることはありません（翻訳時に文単位でGoogle翻訳へ送信されます）。</span>
+    <span> ｜ 入力したテキストやPDFがサーバーに保存されることはありません（翻訳時に段落単位でGoogle翻訳へ送信されます）。</span>
   </footer>
 </section>
 
@@ -282,6 +303,13 @@
       <button id="layoutBtn" class="icon-btn wide" title="縦一列 ⇔ 左右対訳の切り替え">⇄ 左右表示</button>
       <button id="fontMinus" class="icon-btn" title="文字を小さく" style="font-size:12px">A−</button>
       <button id="fontPlus" class="icon-btn" title="文字を大きく">A＋</button>
+      <select id="hlSel" title="読み上げ中の文のハイライト色">
+        <option value="yellow">色：黄</option>
+        <option value="green">色：緑</option>
+        <option value="pink">色：ピンク</option>
+        <option value="gray">色：グレー</option>
+        <option value="blue">色：青</option>
+      </select>
     </div>
     <span id="transStatus"></span>
     <div id="chapterBar">
@@ -363,31 +391,107 @@ let lastEnText = '', lastJaText = '';
 
 /* ================= text processing ================= */
 
+/* ---- 段落の区切り ----
+ * 空行を段落の切れ目とし、段落の中の改行（箇条書き・詩・引用など）は保持する。
+ * ただし、メールやテキストファイルによくある「一定の幅で折り返された文章」と判定した段落は、
+ * 折り返しの改行だけをつなげる（箇条書きの行頭は残す）。
+ */
+const LIST_MARK_RE = /^\s*(?:[-*•‣◦·–—]|\(?\d{1,3}[.)]|\(?[a-zA-Z][.)]|\([ivx]+\))\s+/;
+
+function isHardWrapped(lines) {
+  if (lines.length < 3) return false;
+  const lens = lines.map(l => l.length);
+  const max = Math.max(...lens);
+  if (max < 40 || max > 130) return false;
+  const body = lens.slice(0, -1);                 // 最終行は短くてよい
+  const nearMax = body.filter(n => n >= max * 0.75).length;
+  return nearMax / body.length >= 0.6;
+}
+
 function splitParagraphs(text) {
-  text = text.replace(/\r\n?/g, '\n').trim();
+  text = text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim();
   if (!text) return [];
   // 空行があれば空行区切り、なければ改行ごとに段落とみなす
   const blocks = /\n\s*\n/.test(text) ? text.split(/\n\s*\n+/) : text.split(/\n/);
-  return blocks
-    .map(b => b.replace(/\s*\n\s*/g, ' ').replace(/[ \t]+/g, ' ').trim())
-    .filter(Boolean);
+  return blocks.map(b => {
+    let lines = b.split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
+    if (isHardWrapped(lines)) {
+      const joined = [];
+      for (const l of lines) {
+        if (joined.length && !LIST_MARK_RE.test(l)) {
+          const prev = joined[joined.length - 1];
+          joined[joined.length - 1] = /[A-Za-z]-$/.test(prev) && /^[a-z]/.test(l)
+            ? prev.slice(0, -1) + l : prev + ' ' + l;
+        } else joined.push(l);
+      }
+      lines = joined;
+    }
+    return lines.join('\n');
+  }).filter(Boolean);
+}
+
+// 段落（改行を含む）を文に分ける。改行の直後から始まる文には br=true を付ける
+function splitParagraphSentences(par) {
+  const out = [];
+  par.split('\n').forEach((line, li) => {
+    splitSentences(line).forEach((s, si) => out.push({ text: s, br: li > 0 && si === 0 }));
+  });
+  return out;
+}
+
+/* ---- 文の区切り ----
+ * ブラウザ内蔵の Intl.Segmenter（言語ルールに沿った文分割）で区切ったあと、
+ * 略語・イニシャル・小文字始まりなど「本当は文の途中」の切れ目をつなぎ直す。
+ * Intl.Segmenter がない古いブラウザでは、正規表現による分割にフォールバックする。
+ */
+// これで終わる切れ目は「文の途中」とみなす略語（小文字化して比較）
+const ABBREV_END = new Set([
+  'mr','mrs','ms','dr','prof','sr','jr','st','mt','vs','etc','cf','ca','approx','al',
+  'fig','figs','eq','eqs','vol','vols','ch','sec','secs','ref','refs','pp','p',
+  'inc','ltd','co','corp','univ','dept','gen','gov','sgt','capt','lt','col','rev',
+  'jan','feb','mar','apr','jun','jul','aug','sep','sept','oct','nov','dec',
+  'e.g','i.e','ph.d'
+]);
+// 直後が数字のときだけ略語とみなすもの（"No. 5" は略語、"No. Maybe." は文末）
+const ABBREV_BEFORE_NUM = new Set(['no','nos','art','tab','sect','approx']);
+const sentSegmenter = (typeof Intl !== 'undefined' && Intl.Segmenter)
+  ? new Intl.Segmenter('en', { granularity: 'sentence' }) : null;
+
+function splitSentencesRaw(text) {
+  if (sentSegmenter) return Array.from(sentSegmenter.segment(text), s => s.segment);
+  return text.split(/(?<=[.!?…][)"'”’\]]?\s+)/);
+}
+
+// 切れ目 prev|next が文の途中かどうか
+function isFalseBreak(prev, next) {
+  const p = prev.trimEnd();
+  const n = next.trimStart();
+  if (!n) return false;
+  if (/^[a-z0-9(,;:–—-]/.test(n)) return true;               // 小文字・数字・記号始まり＝文の続き
+  if (!/\.["'”’)\]]?$/.test(p)) return false;                  // ピリオド以外（! ?）はそのまま
+  const m = p.match(/([A-Za-z][A-Za-z.]*)\.["'”’)\]]?$/);
+  if (!m) return false;
+  const w = m[1].toLowerCase();
+  if (ABBREV_END.has(w)) return true;
+  if (ABBREV_BEFORE_NUM.has(w) && /^\d/.test(n)) return true;
+  if (/^[A-Z]$/.test(m[1]) && /^[A-Z]([a-z]|\.)/.test(n)) {         // "J. Smith" のようなイニシャル
+    return m[1] !== 'I' && m[1] !== 'A';                       // ただし "than I." "Plan A." は文末
+  }
+  return false;
 }
 
 function splitSentences(text) {
-  const P = '\uE000'; // ピリオド退避用プレースホルダ（私用領域の文字＝本文には現れない）
-  let t = text;
-  // 略語のピリオドを退避（文区切りと誤認しないように）
-  const abbrevs = /\b(?:e\.g|i\.e|et al|Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|cf|ca|approx|Fig|Figs|fig|figs|Eq|Eqs|eq|No|Nos|Vol|Vols|Ch|Sec|Secs|Ref|Refs|pp|Inc|Ltd|Co|Corp|Univ|Dept|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\./g;
-  t = t.replace(abbrevs, m => m.replaceAll('.', P));
-  // 段落先頭の章番号（"1. Introduction" / "IV. Results"）は文の区切りにしない
-  t = t.replace(/^(\d+(?:\.\d+)*|[IVXLCDM]+)\.(?=\s)/, (m, g) => g + P);
-  // 小数点 3.14
-  t = t.replace(/(\d)\.(?=\d)/g, '$1' + P);
-  // 人名イニシャル "A. B. Smith"（単独の大文字1字 + ピリオド）
-  t = t.replace(/(^|\s)([A-Z])\./g, (m, sp, c) => sp + c + P);
-  // 文末（. ! ? …、閉じ引用符/括弧を伴う場合も）+ 空白 で分割
-  const parts = t.split(/(?<=[.!?…][)"'”’\]]?)\s+/);
-  return parts.map(s => s.replaceAll(P, '.').trim()).filter(Boolean);
+  const raw = splitSentencesRaw(text).filter(s => s.trim());
+  const out = [];
+  for (const seg of raw) {
+    if (out.length && isFalseBreak(out[out.length - 1], seg)) out[out.length - 1] += seg;
+    else out.push(seg);
+  }
+  // 段落先頭の章番号だけが切り出された場合（"1." "IV."）は次の文とつなぐ
+  for (let i = 0; i < out.length - 1; i++) {
+    if (/^\s*(\d+(\.\d+)*|[IVXLC]+)\.\s*$/.test(out[i])) { out[i] += out[i + 1]; out.splice(i + 1, 1); }
+  }
+  return out.map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
 }
 
 /* ================= text cleanup（PDFコピペ対策） ================= */
@@ -1056,7 +1160,11 @@ async function importFile(file) {
 function buildDoc(enText, jaText) {
   lastEnText = enText; lastJaText = jaText || '';
   const enPars = splitParagraphs(enText);
-  paragraphs = enPars.map(p => ({ en: p, sents: splitSentences(p), ja: null }));
+  paragraphs = enPars.map(p => {
+    const par = { en: p, sents: splitParagraphSentences(p), ja: null, jaAuto: null, failed: false };
+    par.heading = isHeadingPar(par);
+    return par;
+  });
 
   const warn = $('#warnBanner');
   warn.style.display = 'none';
@@ -1069,18 +1177,32 @@ function buildDoc(enText, jaText) {
     }
   }
 
+  // 見出しは辞書で訳せるものは API を使わずに訳す（Abstract → 概要 など）
+  paragraphs.forEach(p => { if (p.heading) p.jaAuto = translateHeadingLocal(p.en); });
+
   flat = [];
   paragraphs.forEach((par, pi) => {
-    par.sents.forEach(s => flat.push({ p: pi, text: s, ja: null, failed: false }));
+    par.s0 = flat.length;
+    par.sents.forEach(s => flat.push({ p: pi, text: s.text }));
   });
 
   detectChapters();
   curChapter = chapters.length >= 2 ? 0 : -1;
 }
 
-/* ---- 章検出 ---- */
+/* ---- 見出しの判定 ---- */
 
-const MIN_CHAPTER_CHARS = 120;   // 本文がこれ未満の章は次の章と合体
+// 論文・本でよく使われる見出し名
+const SECTION_NAME_RE = /^(Abstract|Introduction|Background|Related\s+Works?|Prior\s+Work|Preliminaries|Methods?|Methodology|Materials\s+and\s+Methods|Approach|Experiments?|Experimental\s+(?:Setup|Settings?|Results)|Evaluation|Results(?:\s+and\s+Discussion)?|Analysis|Discussion|Limitations|Future\s+Work|Conclusions?(?:\s+and\s+Future\s+Work)?|Summary|Acknowledge?ments?|References|Bibliography|Appendix(?:\s+[A-Z0-9]+)?|Supplementary\s+Materials?|Preface|Prologue|Epilogue|Foreword|Keywords|(?:Table\s+of\s+)?Contents)\s*[.:]?$/i;
+// 番号つき見出し（"3 Methods" "3.1 Data" "IV. Results" "A. Proofs"）
+const NUMBERED_HEAD_RE = /^(?:\d{1,2}(?:\.\d{1,2})*\.?|[IVX]{1,5}\.|[A-H]\.)\s+[A-Z]/;
+// 大見出しだけ（"3 Methods" "IV. Results"。"3.1 Data" のような小見出しは含めない）
+const TOP_NUMBERED_HEAD_RE = /^(?:\d{1,2}\.?|[IVX]{1,5}\.)\s+[A-Z]/;
+const CHAPTER_WORD_RE = /^(?:Chapter|Part|Book)\s+(?:\d+|[IVXLC]+|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten)\b/i;
+
+function stripHeadNum(t) {
+  return t.replace(/^(?:\d{1,2}(?:\.\d{1,2})*\.?|[IVX]{1,5}\.|[A-H]\.)\s+/, '');
+}
 
 function isPlaceholderPar(t) {
   // 【Equation 1】/ [Eq. 2] / (Figure 3) など、全体が括弧で囲まれた挿入プレースホルダ
@@ -1088,41 +1210,95 @@ function isPlaceholderPar(t) {
 }
 
 function isHeadingPar(par) {
-  // 1文だけの短い段落で、文末記号で終わらないものを見出しとみなす
-  if (isPlaceholderPar(par.en)) return false;
-  return par.sents.length === 1 && par.en.length <= 80
-      && !/[.!?…。！？:;,、]["'”’)\]』」]?$/.test(par.en);
+  const t = par.en.trim();
+  if (t.includes('\n') || t.length > 100 || isPlaceholderPar(t)) return false;
+  if (SECTION_NAME_RE.test(stripHeadNum(t))) return true;
+  if (/[.!?…。！？,;、]["'”’)\]』」]?$/.test(t)) return false;
+  if (NUMBERED_HEAD_RE.test(t) || CHAPTER_WORD_RE.test(t)) return true;
+  // 番号なしの短い Title Case / ALL CAPS 行（例: "The Power of Listening"）
+  const words = t.split(/\s+/).filter(w => /[A-Za-z]/.test(w));
+  if (words.length < 1 || words.length > 10) return false;
+  if (t === t.toUpperCase() && /[A-Z]{2}/.test(t)) return true;
+  const small = /^(a|an|the|of|and|or|in|on|at|to|for|with|by|from|as|vs\.?|via|into)$/;
+  const caps = words.filter(w => /^[A-Z0-9]/.test(w) || small.test(w)).length;
+  return words.length >= 2 && caps === words.length;
 }
+
+// 章の区切りにする見出しか（大見出しのみ。小見出しや Title Case の行では区切らない）
+function isChapterHead(par) {
+  if (!par.heading) return false;
+  const t = par.en.trim();
+  return SECTION_NAME_RE.test(stripHeadNum(t)) || TOP_NUMBERED_HEAD_RE.test(t) || CHAPTER_WORD_RE.test(t);
+}
+
+/* ---- 見出しの辞書訳（API・トークン不要） ---- */
+const HEADING_JA = {
+  'abstract': '概要', 'introduction': 'はじめに', 'background': '背景',
+  'related work': '関連研究', 'related works': '関連研究', 'prior work': '先行研究',
+  'preliminaries': '準備', 'method': '手法', 'methods': '手法', 'methodology': '方法論',
+  'materials and methods': '材料と方法', 'approach': 'アプローチ',
+  'experiment': '実験', 'experiments': '実験', 'experimental setup': '実験設定',
+  'experimental settings': '実験設定', 'experimental setting': '実験設定',
+  'experimental results': '実験結果', 'evaluation': '評価', 'results': '結果',
+  'results and discussion': '結果と考察', 'analysis': '分析', 'discussion': '考察',
+  'limitations': '限界', 'future work': '今後の課題', 'conclusion': '結論', 'conclusions': '結論',
+  'conclusion and future work': '結論と今後の課題', 'conclusions and future work': '結論と今後の課題',
+  'summary': 'まとめ', 'acknowledgments': '謝辞', 'acknowledgements': '謝辞',
+  'acknowledgment': '謝辞', 'acknowledgement': '謝辞', 'references': '参考文献',
+  'bibliography': '参考文献', 'appendix': '付録', 'supplementary material': '補足資料',
+  'supplementary materials': '補足資料', 'preface': '序文', 'prologue': 'プロローグ',
+  'epilogue': 'エピローグ', 'foreword': '序文', 'keywords': 'キーワード',
+  'contents': '目次', 'table of contents': '目次'
+};
+const NUM_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+
+function translateHeadingLocal(t) {
+  t = t.trim();
+  const m = t.match(/^((?:\d{1,2}(?:\.\d{1,2})*\.?|[IVX]{1,5}\.|[A-H]\.)\s+)?(.*)$/);
+  const prefix = m[1] ? m[1].trim().replace(/\.$/, '') + ' ' : '';
+  const key = m[2].toLowerCase().replace(/[.:]\s*$/, '').replace(/\s+/g, ' ');
+  if (HEADING_JA[key]) return prefix + HEADING_JA[key];
+  const ap = key.match(/^appendix\s+([a-z0-9]+)$/);
+  if (ap) return '付録 ' + ap[1].toUpperCase();
+  const ch = t.match(/^(Chapter|Part)\s+(\d+|[IVXLC]+|\w+)\s*[.:]?\s*$/i);
+  if (ch) {
+    const n = NUM_WORDS[ch[2].toLowerCase()] || ch[2];
+    return `第${n}${/^chapter$/i.test(ch[1]) ? '章' : '部'}`;
+  }
+  return null;   // 辞書にない見出しは通常の翻訳に回す
+}
+
+/* ---- 章検出 ---- */
+
+const MIN_CHAPTER_CHARS = 1200;   // 本文がこれ未満の章は次の章と合体
 
 function detectChapters() {
   chapters = []; parChap = []; sentChap = [];
   const starts = [0];
-  paragraphs.forEach((p, i) => { if (i > 0 && isHeadingPar(p)) starts.push(i); });
+  paragraphs.forEach((p, i) => { if (i > 0 && isChapterHead(p)) starts.push(i); });
 
   // 仮の章スパンを作る
   let spans = starts.map((s, ci) => ({
     start: s,
     end: ci + 1 < starts.length ? starts[ci + 1] : paragraphs.length,
-    title: isHeadingPar(paragraphs[s]) ? paragraphs[s].en : '（冒頭）'
+    title: paragraphs[s].heading ? paragraphs[s].en : '（冒頭）'
   }));
 
-  // 章の本文量（先頭の見出し段落は除く）
+  // 章の本文量（見出し段落は除く）
   const contentLen = sp => {
     let n = 0;
-    for (let pi = sp.start; pi < sp.end; pi++) {
-      if (pi === sp.start && isHeadingPar(paragraphs[pi])) continue;
-      n += paragraphs[pi].en.length;
-    }
+    for (let pi = sp.start; pi < sp.end; pi++) if (!paragraphs[pi].heading) n += paragraphs[pi].en.length;
     return n;
   };
 
-  // 短すぎる章は次の章と合体（タイトルは合体先のものを使う）
+  // 短すぎる章は次の章と合体（タイトルは先頭の章のものを残す）
   const merged = [];
   for (let k = 0; k < spans.length; k++) {
     let sp = spans[k];
     while (contentLen(sp) < MIN_CHAPTER_CHARS && k + 1 < spans.length) {
       const next = spans[k + 1];
-      sp = { start: sp.start, end: next.end, title: next.title };
+      const title = sp.title === '（冒頭）' ? next.title : sp.title + ' / ' + next.title;
+      sp = { start: sp.start, end: next.end, title };
       k++;
     }
     merged.push(sp);
@@ -1188,7 +1364,7 @@ function setChapter(c) {
   curChapter = c;
   applyChapterVisibility();
   updateChapterBar();
-  if (c === -1) { updateHighlight(true); return; }
+  if (c === -1) { updateHighlight('force'); return; }
   // 手動でページを送ったら、その章の先頭文へ移動
   const start = chapters[c].startSent;
   if (tts.playing) {
@@ -1201,79 +1377,55 @@ function setChapter(c) {
   }
 }
 
+// 英文の段落を、文ごとの <span>（改行は <br>）で組み立てる
+function buildEnSents(container, par) {
+  par.sents.forEach((s, si) => {
+    if (s.br) container.appendChild(el('br'));
+    else if (si > 0) container.append(' ');
+    const span = el('span', 'sent');
+    span.dataset.i = par.s0 + si;
+    span.textContent = s.text;
+    container.appendChild(span);
+  });
+}
+
+// 訳文の欄を作る（自動翻訳は段落単位で、あとから fillJa で埋める）
+function buildJa(container, par, pi) {
+  container.dataset.jp = pi;
+  if (mode === 'manual') {
+    if (par.ja) container.textContent = par.ja;
+    else container.innerHTML = '<span class="muted">（対応する訳文がありません）</span>';
+  } else {
+    setJaBox(container, par);
+  }
+}
+
 function render() {
   const doc = $('#doc');
   doc.innerHTML = '';
   doc.classList.toggle('vertical', layout === 'vertical');
-  let idx = 0;
   paragraphs.forEach((par, pi) => {
     if (layout === 'vertical') {
-      // 縦レイアウト：英文の直下に訳文（自動翻訳では一文ずつペア）
-      const block = el('div', 'par');
+      // 縦レイアウト：英文の段落 → 日本語訳の段落 を交互に表示
+      const block = el('div', par.heading ? 'par heading' : 'par');
       block.dataset.p = pi;
       block.dataset.c = parChap[pi];
-      if (mode === 'manual') {
-        const enDiv = el('div', 'en-line');
-        par.sents.forEach(s => {
-          const span = el('span', 'sent');
-          span.dataset.i = idx;
-          span.textContent = s;
-          enDiv.appendChild(span);
-          enDiv.append(' ');
-          idx++;
-        });
-        const jaDiv = el('div', 'ja-line');
-        if (par.ja) jaDiv.textContent = par.ja;
-        else jaDiv.innerHTML = '<span class="muted">（対応する訳文がありません）</span>';
-        block.append(enDiv, jaDiv);
-      } else {
-        par.sents.forEach(s => {
-          const pair = el('div', 'pair');
-          const enDiv = el('div', 'en-line');
-          const enSpan = el('span', 'sent');
-          enSpan.dataset.i = idx;
-          enSpan.textContent = s;
-          enDiv.appendChild(enSpan);
-          const jaDiv = el('div', 'ja-line');
-          const jaSpan = el('span', 'sent ja-sent pending');
-          jaSpan.dataset.i = idx;
-          jaSpan.textContent = '…';
-          jaDiv.appendChild(jaSpan);
-          pair.append(enDiv, jaDiv);
-          block.appendChild(pair);
-          idx++;
-        });
-      }
+      const enDiv = el('div', 'en-line');
+      buildEnSents(enDiv, par);
+      const jaDiv = el('div', 'ja-line');
+      buildJa(jaDiv, par, pi);
+      block.append(enDiv, jaDiv);
       doc.appendChild(block);
     } else {
       // 左右対訳レイアウト
-      const row = el('div', 'row');
+      const row = el('div', par.heading ? 'row heading' : 'row');
       row.dataset.c = parChap[pi];
       const enCell = el('div', 'cell en-cell');
       enCell.dataset.p = pi;
-      const base = idx;
-      par.sents.forEach(s => {
-        const span = el('span', 'sent');
-        span.dataset.i = idx;
-        span.textContent = s;
-        enCell.appendChild(span);
-        enCell.append(' ');
-        idx++;
-      });
+      buildEnSents(enCell, par);
       const jaCell = el('div', 'cell ja-cell');
       jaCell.dataset.p = pi;
-      if (mode === 'manual') {
-        if (par.ja) jaCell.textContent = par.ja;
-        else jaCell.innerHTML = '<span class="muted">（対応する訳文がありません）</span>';
-      } else {
-        par.sents.forEach((s, si) => {
-          const span = el('span', 'sent ja-sent pending');
-          span.dataset.i = base + si;
-          span.textContent = '…';
-          jaCell.appendChild(span);
-          jaCell.append(' ');
-        });
-      }
+      buildJa(jaCell, par, pi);
       row.append(enCell, jaCell);
       doc.appendChild(row);
     }
@@ -1285,25 +1437,26 @@ function render() {
   updateHighlight(false);
 }
 
-function fillJaSpans() {
+function setJaBox(box, par) {
+  box.classList.remove('pending', 'failed');
+  if (par.jaAuto != null) box.textContent = par.jaAuto;
+  else if (par.failed) { box.classList.add('failed'); box.textContent = '［翻訳失敗：クリックで再試行］'; }
+  else { box.classList.add('pending'); box.textContent = '…'; }
+}
+
+function fillJa() {
   if (mode !== 'auto') return;
-  flat.forEach((f, i) => {
-    if (f.ja != null) setJaSpan(i, f.ja, false);
-    else if (f.failed) setJaSpan(i, null, true);
+  paragraphs.forEach((par, pi) => {
+    const box = document.querySelector(`[data-jp="${pi}"]`);
+    if (box) setJaBox(box, par);
   });
 }
 
-function setJaSpan(i, text, failed) {
-  const span = document.querySelector(`.ja-sent[data-i="${i}"]`);
-  if (!span) return;
-  span.classList.remove('pending');
-  span.classList.toggle('failed', failed);
-  span.textContent = failed ? '［翻訳失敗：クリックで再試行］' : text;
-}
-
 /* ================= translation (auto mode) ================= */
+/* 段落をまるごと翻訳する（文ごとに訳すより文脈がつながり、自然な訳になる）。
+ * 長い段落は文の切れ目で 1500 文字程度ずつに分けて送る。 */
 
-async function translateSentence(s) {
+async function translateChunk(s) {
   const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ja&dt=t&q='
             + encodeURIComponent(s);
   const res = await fetch(url);
@@ -1312,56 +1465,70 @@ async function translateSentence(s) {
   return data[0].map(seg => seg[0]).join('');
 }
 
+async function translateParagraph(par) {
+  const chunks = [];
+  let cur = '';
+  par.sents.forEach(s => {
+    const piece = (s.br ? '\n' : (cur ? ' ' : '')) + s.text;
+    if (cur && cur.length + piece.length > 1500) { chunks.push(cur); cur = s.text; }
+    else cur += piece;
+  });
+  if (cur) chunks.push(cur);
+  const out = [];
+  for (const c of chunks) out.push(await translateChunk(c));
+  return out.join('');
+}
+
 let transToken = 0;
 async function translateAll() {
   const token = ++transToken;
   const jobs = [];
-  flat.forEach((f, i) => { if (f.ja == null) jobs.push(i); });
-  const total = flat.length;
+  paragraphs.forEach((p, i) => { if (p.jaAuto == null) jobs.push(i); });
+  const total = paragraphs.length;
   let done = total - jobs.length;
   const status = $('#transStatus');
   const setStatus = (t, err) => { status.textContent = t; status.classList.toggle('err', !!err); };
-  if (jobs.length) setStatus(`翻訳中… ${done}/${total} 文`);
+  if (jobs.length) setStatus(`翻訳中… ${done}/${total} 段落`);
 
-  const workers = Array.from({ length: 4 }, async () => {
+  const workers = Array.from({ length: 3 }, async () => {
     while (jobs.length) {
       if (token !== transToken) return;
       const i = jobs.shift();
+      const par = paragraphs[i];
       try {
-        const ja = await translateSentence(flat[i].text);
+        const ja = await translateParagraph(par);
         if (token !== transToken) return;
-        flat[i].ja = ja; flat[i].failed = false;
-        setJaSpan(i, ja, false);
+        par.jaAuto = ja; par.failed = false;
       } catch (e) {
         if (token !== transToken) return;
-        flat[i].failed = true;
-        setJaSpan(i, null, true);
+        par.failed = true;
       }
+      const box = document.querySelector(`[data-jp="${i}"]`);
+      if (box) setJaBox(box, par);
       done++;
-      if (done < total) setStatus(`翻訳中… ${done}/${total} 文`);
+      if (done < total) setStatus(`翻訳中… ${done}/${total} 段落`);
       saveSessionSoon();
     }
   });
   await Promise.all(workers);
   if (token !== transToken) return;
-  const failed = flat.filter(f => f.failed).length;
-  if (failed) setStatus(`⚠ ${failed} 文の翻訳に失敗（赤い箇所をクリックで再試行）`, true);
+  const failed = paragraphs.filter(p => p.failed).length;
+  if (failed) setStatus(`⚠ ${failed} 段落の翻訳に失敗（赤い箇所をクリックで再試行）`, true);
   else { setStatus('翻訳完了'); setTimeout(() => { if (token === transToken) setStatus(''); }, 4000); }
   saveSessionSoon();
 }
 
-async function retryOne(i) {
-  setJaSpan(i, '…', false);
-  const span = document.querySelector(`.ja-sent[data-i="${i}"]`);
-  if (span) span.classList.add('pending');
+async function retryOne(pi) {
+  const par = paragraphs[pi];
+  par.failed = false;
+  const box = document.querySelector(`[data-jp="${pi}"]`);
+  if (box) setJaBox(box, par);
   try {
-    const ja = await translateSentence(flat[i].text);
-    flat[i].ja = ja; flat[i].failed = false;
-    setJaSpan(i, ja, false);
+    par.jaAuto = await translateParagraph(par);
   } catch (e) {
-    flat[i].failed = true;
-    setJaSpan(i, null, true);
+    par.failed = true;
   }
+  if (box) setJaBox(box, par);
   saveSessionSoon();
 }
 
@@ -1480,25 +1647,48 @@ function getSelectedVoice() {
 
 /* ================= highlight & player UI ================= */
 
+// ユーザーが自分でスクロールした直後は、自動スクロールを少し控える
+let userScrollUntil = 0;
+['wheel', 'touchmove'].forEach(ev =>
+  window.addEventListener(ev, () => { userScrollUntil = Date.now() + 4000; }, { passive: true }));
+window.addEventListener('keydown', e => {
+  if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) userScrollUntil = Date.now() + 4000;
+});
+
+// 読んでいる文が画面の「読みやすい帯」（上から 20%〜60%）を外れたときだけ、
+// 上から 30% の位置へなめらかに送る。文ごとに画面が揺れないようにするため。
+function autoScrollTo(span, force) {
+  if (!force && Date.now() < userScrollUntil) return;
+  const header = $('#player').getBoundingClientRect().bottom;
+  const bottomBar = $('#adBar') ? $('#adBar').getBoundingClientRect().height : 0;
+  const viewTop = Math.max(0, header);
+  const viewH = window.innerHeight - viewTop - bottomBar;
+  const r = span.getBoundingClientRect();
+  const bandTop = viewTop + viewH * 0.2;
+  const bandBottom = viewTop + viewH * 0.6;
+  if (!force && r.top >= bandTop && r.bottom <= bandBottom) return;
+  const target = window.scrollY + r.top - (viewTop + viewH * 0.3);
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({ top: Math.max(0, target), behavior: reduce ? 'auto' : 'smooth' });
+}
+
 function updateHighlight(scroll) {
   $$('.sent.active').forEach(e => e.classList.remove('active'));
   $$('.active-par').forEach(e => e.classList.remove('active-par'));
   if (tts.cur < 0 || tts.cur >= flat.length) return;
   // 章送り表示中に別の章の文へ移ったら、自動でページを送る
+  let chapterChanged = false;
   if (curChapter >= 0 && sentChap[tts.cur] !== undefined && sentChap[tts.cur] !== curChapter) {
     curChapter = sentChap[tts.cur];
     applyChapterVisibility();
     updateChapterBar();
+    chapterChanged = true;
   }
-  const spans = $$(`.sent[data-i="${tts.cur}"]`);
-  spans.forEach(s => s.classList.add('active'));
+  const span = document.querySelector(`.sent[data-i="${tts.cur}"]`);
+  if (span) span.classList.add('active');
   const pi = flat[tts.cur].p;
   $$(`.cell[data-p="${pi}"], .par[data-p="${pi}"]`).forEach(c => c.classList.add('active-par'));
-  if (scroll) {
-    // 英文側のスパン（DOM上で先に現れる方）へスクロール
-    const enSpan = document.querySelector(`.sent[data-i="${tts.cur}"]`);
-    if (enSpan) enSpan.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }
+  if (scroll && span) autoScrollTo(span, scroll === 'force' || chapterChanged);
 }
 
 function updatePlayerUI() {
@@ -1517,7 +1707,7 @@ function saveSession() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       mode, enText: lastEnText, jaText: lastJaText,
-      flatJa: flat.map(f => f.ja)
+      parJa: paragraphs.map(p => p.heading && translateHeadingLocal(p.en) ? null : p.jaAuto)
     }));
   } catch (e) { /* 容量超過などは無視 */ }
 }
@@ -1528,12 +1718,12 @@ function restoreSession() {
   if (!data || !data.enText) return false;
   mode = data.mode || 'auto';
   buildDoc(data.enText, data.jaText || '');
-  if (mode === 'auto' && Array.isArray(data.flatJa) && data.flatJa.length === flat.length) {
-    flat.forEach((f, i) => { f.ja = data.flatJa[i] || null; });
+  if (mode === 'auto' && Array.isArray(data.parJa) && data.parJa.length === paragraphs.length) {
+    paragraphs.forEach((p, i) => { if (data.parJa[i] != null) p.jaAuto = data.parJa[i]; });
   }
   render();
   if (mode === 'auto') {
-    fillJaSpans();
+    fillJa();
     translateAll();
   }
   showReader();
@@ -1550,6 +1740,7 @@ function savePrefs() {
       voice: $('#voiceSel').value,
       rate: $('#rate').value,
       layout,
+      hl: document.documentElement.dataset.hl || 'yellow',
       fontSize: getComputedStyle(document.documentElement).getPropertyValue('--read-size').trim()
     }));
   } catch (e) {}
@@ -1637,13 +1828,13 @@ Listening plays an equally important role. When you hear a sentence read aloud w
   $('#jaInputWrap').style.display = 'none';
 });
 
-// 文クリック：そこから再生（翻訳失敗の文は再翻訳）
+// 文クリック：そこから再生（翻訳失敗の段落はクリックで再翻訳）
 $('#doc').addEventListener('click', e => {
+  const failedBox = e.target.closest('.failed[data-jp]');
+  if (failedBox) { retryOne(parseInt(failedBox.dataset.jp, 10)); return; }
   const span = e.target.closest('.sent');
   if (!span) return;
-  const i = parseInt(span.dataset.i, 10);
-  if (span.classList.contains('ja-sent') && flat[i] && flat[i].failed) { retryOne(i); return; }
-  tts.playFrom(i);
+  tts.playFrom(parseInt(span.dataset.i, 10));
 });
 
 // ホバーで対応する文を左右同時ハイライト
@@ -1665,7 +1856,7 @@ $('#prevBtn').addEventListener('click', () => tts.prev());
 $('#seek').addEventListener('change', e => {
   const i = parseInt(e.target.value, 10);
   if (tts.playing) tts.playFrom(i);
-  else { tts.cur = i; updateHighlight(true); updatePlayerUI(); }
+  else { tts.cur = i; updateHighlight('force'); updatePlayerUI(); }
 });
 
 $('#rate').addEventListener('input', () => {
@@ -1693,10 +1884,9 @@ function updateLayoutBtn() {
 $('#layoutBtn').addEventListener('click', () => {
   layout = layout === 'vertical' ? 'side' : 'vertical';
   render();
-  fillJaSpans();
   updateLayoutBtn();
   savePrefs();
-  if (tts.cur >= 0) updateHighlight(true);
+  if (tts.cur >= 0) updateHighlight('force');
 });
 
 function changeFont(delta) {
@@ -1739,6 +1929,13 @@ if (!synth) {
 if (prefs.rate) { $('#rate').value = prefs.rate; $('#rateVal').textContent = parseFloat(prefs.rate).toFixed(2) + '×'; }
 if (prefs.fontSize) document.documentElement.style.setProperty('--read-size', prefs.fontSize);
 if (prefs.layout === 'side') layout = 'side';
+function setHlColor(c) {
+  if (c && c !== 'yellow') document.documentElement.dataset.hl = c;
+  else delete document.documentElement.dataset.hl;
+  $('#hlSel').value = c || 'yellow';
+}
+setHlColor(prefs.hl);
+$('#hlSel').addEventListener('change', e => { setHlColor(e.target.value); savePrefs(); });
 updateLayoutBtn();
 
 try {
