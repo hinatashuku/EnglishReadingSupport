@@ -165,17 +165,17 @@
   }
   .ja-line {
     font-size: calc(var(--read-size) * 0.93);
-    margin-top: 8px; padding-left: 12px;
+    margin-top: 4px; padding-left: 12px;
     border-left: 2px solid var(--border);
     white-space: pre-line;
   }
   .par.active-par { background: color-mix(in srgb, var(--active-bg) 25%, transparent); }
   .par.heading { border-bottom: none; padding-top: 28px; padding-bottom: 6px; }
-  .par.heading .en-line, .row.heading .en-cell {
+  .par.heading .en-line, .rows.heading .en-cell {
     font-family: inherit; font-weight: 700; font-size: calc(var(--read-size) * 1.18);
   }
   .par.heading .ja-line { border-left: none; padding-left: 0; margin-top: 0; color: var(--muted); font-weight: 600; }
-  .row.heading .ja-cell { font-weight: 600; color: var(--muted); }
+  .rows.heading .ja-cell { font-weight: 600; color: var(--muted); }
   .pending { color: var(--muted); }
   [data-jp].failed { color: var(--failed); text-decoration: underline dotted; cursor: pointer; }
 
@@ -184,7 +184,10 @@
     display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px;
     border-bottom: 1px solid var(--border);
   }
-  .row:last-child { border-bottom: none; }
+  .rows { border-bottom: 1px solid var(--border); padding: 6px 0; }
+  .rows:last-child { border-bottom: none; }
+  .rows .row { border-bottom: none; }
+  .rows .cell { padding-top: 6px; padding-bottom: 6px; }
   .cell { padding: 14px 4px; font-size: var(--read-size); }
   .en-cell {
     font-family: Georgia, "Times New Roman", "Hiragino Mincho ProN", serif;
@@ -233,7 +236,7 @@
 <!-- ================= setup screen ================= -->
 <section id="setup">
   <h1>📖 English Reader</h1>
-  <p class="subtitle">英語論文のPDFや英文テキストを読み込むと、段落ごとに「英文 → 日本語訳」を交互に表示し、文単位で読み上げます。二段組PDFの読み順復元・引用番号や数式の除去にも対応。すべてブラウザ内で動作し、アカウント登録は不要です。</p>
+  <p class="subtitle">英語論文のPDFや英文テキストを読み込むと、一文ごとに「英文 → 日本語訳」を交互に表示し（訳は段落の文脈ごと翻訳）、文単位で読み上げます。二段組PDFの読み順復元・引用番号や数式の除去にも対応。すべてブラウザ内で動作し、アカウント登録は不要です。</p>
 
   <label class="head" for="enInput">英文（貼り付け、または PDF / テキストファイルを読み込み）</label>
   <div class="file-row">
@@ -257,7 +260,7 @@
     <label><input type="radio" name="mode" value="auto" checked> 自動翻訳する（Google翻訳・ネット接続が必要）</label>
     <label><input type="radio" name="mode" value="manual"> 自分で訳文を貼り付ける（DeepL・ChatGPT訳など）</label>
   </div>
-  <p class="hint">段落ごとにまとめて翻訳するので、文脈がつながった自然な訳になります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
+  <p class="hint">段落ごとにまとめて翻訳してから一文ずつに割り当てるので、短く区切って読めて、訳も文脈に沿った自然なものになります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
 
   <div id="jaInputWrap">
     <label class="head" for="jaInput">日本語訳（英文と同じ段落構成で貼り付けてください）</label>
@@ -1161,7 +1164,7 @@ function buildDoc(enText, jaText) {
   lastEnText = enText; lastJaText = jaText || '';
   const enPars = splitParagraphs(enText);
   paragraphs = enPars.map(p => {
-    const par = { en: p, sents: splitParagraphSentences(p), ja: null, jaAuto: null, failed: false };
+    const par = { en: p, sents: splitParagraphSentences(p), ja: null, groups: null, failed: false };
     par.heading = isHeadingPar(par);
     return par;
   });
@@ -1178,7 +1181,10 @@ function buildDoc(enText, jaText) {
   }
 
   // 見出しは辞書で訳せるものは API を使わずに訳す（Abstract → 概要 など）
-  paragraphs.forEach(p => { if (p.heading) p.jaAuto = translateHeadingLocal(p.en); });
+  paragraphs.forEach(p => {
+    const ja = p.heading ? translateHeadingLocal(p.en) : null;
+    if (ja) p.groups = [{ n: p.sents.length, ja }];
+  });
 
   flat = [];
   paragraphs.forEach((par, pi) => {
@@ -1377,59 +1383,65 @@ function setChapter(c) {
   }
 }
 
-// 英文の段落を、文ごとの <span>（改行は <br>）で組み立てる
-function buildEnSents(container, par) {
-  par.sents.forEach((s, si) => {
-    if (s.br) container.appendChild(el('br'));
-    else if (si > 0) container.append(' ');
+// 英文の文を <span> で組み立てる（from〜to-1 番目の文。改行は <br>）
+function buildEnSents(container, par, from, to) {
+  for (let si = from; si < to; si++) {
+    const s = par.sents[si];
+    if (s.br && si > from) container.appendChild(el('br'));
+    else if (si > from) container.append(' ');
     const span = el('span', 'sent');
     span.dataset.i = par.s0 + si;
     span.textContent = s.text;
     container.appendChild(span);
-  });
+  }
 }
 
-// 訳文の欄を作る（自動翻訳は段落単位で、あとから fillJa で埋める）
-function buildJa(container, par, pi) {
-  container.dataset.jp = pi;
-  if (mode === 'manual') {
-    if (par.ja) container.textContent = par.ja;
-    else container.innerHTML = '<span class="muted">（対応する訳文がありません）</span>';
-  } else {
-    setJaBox(container, par);
-  }
+// 1段落ぶんの表示要素を作る。
+// 自動翻訳では「英文1文 → その訳」を交互に並べる（訳が複数文にまたがる場合だけまとめる）。
+function buildParEl(par, pi) {
+  const vertical = layout === 'vertical';
+  const wrap = el('div', (vertical ? 'par' : 'rows') + (par.heading ? ' heading' : ''));
+  wrap.dataset.p = pi;
+  wrap.dataset.c = parChap[pi];
+
+  // 対訳の単位（グループ）：手動モードは段落まるごと、自動翻訳は訳文との対応で決まる
+  let groups;
+  if (mode === 'manual') groups = [{ n: par.sents.length, ja: par.ja, manual: true }];
+  else if (par.groups) groups = par.groups;
+  else groups = par.sents.map(() => ({ n: 1, ja: null }));   // 翻訳待ち：1文ずつ
+
+  let from = 0;
+  groups.forEach(g => {
+    const to = from + g.n;
+    const pair = el('div', vertical ? 'pair' : 'row');
+    const en = el('div', vertical ? 'en-line' : 'cell en-cell');
+    en.dataset.p = pi;
+    buildEnSents(en, par, from, to);
+    const ja = el('div', vertical ? 'ja-line' : 'cell ja-cell');
+    ja.dataset.p = pi;
+    if (g.manual) {
+      if (g.ja) ja.textContent = g.ja;
+      else ja.innerHTML = '<span class="muted">（対応する訳文がありません）</span>';
+    } else if (g.ja != null) {
+      ja.textContent = g.ja;
+    } else if (par.failed) {
+      ja.classList.add('failed'); ja.dataset.jp = pi;
+      ja.textContent = '［翻訳失敗：クリックで再試行］';
+    } else {
+      ja.classList.add('pending'); ja.textContent = '…';
+    }
+    pair.append(en, ja);
+    wrap.appendChild(pair);
+    from = to;
+  });
+  return wrap;
 }
 
 function render() {
   const doc = $('#doc');
   doc.innerHTML = '';
   doc.classList.toggle('vertical', layout === 'vertical');
-  paragraphs.forEach((par, pi) => {
-    if (layout === 'vertical') {
-      // 縦レイアウト：英文の段落 → 日本語訳の段落 を交互に表示
-      const block = el('div', par.heading ? 'par heading' : 'par');
-      block.dataset.p = pi;
-      block.dataset.c = parChap[pi];
-      const enDiv = el('div', 'en-line');
-      buildEnSents(enDiv, par);
-      const jaDiv = el('div', 'ja-line');
-      buildJa(jaDiv, par, pi);
-      block.append(enDiv, jaDiv);
-      doc.appendChild(block);
-    } else {
-      // 左右対訳レイアウト
-      const row = el('div', par.heading ? 'row heading' : 'row');
-      row.dataset.c = parChap[pi];
-      const enCell = el('div', 'cell en-cell');
-      enCell.dataset.p = pi;
-      buildEnSents(enCell, par);
-      const jaCell = el('div', 'cell ja-cell');
-      jaCell.dataset.p = pi;
-      buildJa(jaCell, par, pi);
-      row.append(enCell, jaCell);
-      doc.appendChild(row);
-    }
-  });
+  paragraphs.forEach((par, pi) => doc.appendChild(buildParEl(par, pi)));
   $('#seek').max = Math.max(0, flat.length - 1);
   applyChapterVisibility();
   updateChapterBar();
@@ -1437,53 +1449,79 @@ function render() {
   updateHighlight(false);
 }
 
-function setJaBox(box, par) {
-  box.classList.remove('pending', 'failed');
-  if (par.jaAuto != null) box.textContent = par.jaAuto;
-  else if (par.failed) { box.classList.add('failed'); box.textContent = '［翻訳失敗：クリックで再試行］'; }
-  else { box.classList.add('pending'); box.textContent = '…'; }
+// 翻訳が届いた段落だけを描き直す
+function rerenderPar(pi) {
+  const old = document.querySelector(`#doc > [data-p="${pi}"]`);
+  if (!old) return;
+  const nu = buildParEl(paragraphs[pi], pi);
+  nu.style.display = old.style.display;
+  old.replaceWith(nu);
+  if (tts.cur >= 0 && flat[tts.cur] && flat[tts.cur].p === pi) updateHighlight(false);
 }
-
-function fillJa() {
-  if (mode !== 'auto') return;
-  paragraphs.forEach((par, pi) => {
-    const box = document.querySelector(`[data-jp="${pi}"]`);
-    if (box) setJaBox(box, par);
-  });
-}
+function fillJa() { if (mode === 'auto') paragraphs.forEach((_, pi) => rerenderPar(pi)); }
 
 /* ================= translation (auto mode) ================= */
-/* 段落をまるごと翻訳する（文ごとに訳すより文脈がつながり、自然な訳になる）。
- * 長い段落は文の切れ目で 1500 文字程度ずつに分けて送る。 */
+/* 段落をまるごと翻訳サービスへ送る（前後の文脈が訳に反映される）。
+ * 返ってきた「原文の区切り → 訳」の対応を使って、訳を元の1文ずつに割り当てる。
+ * 翻訳側が2文を1つにまとめて訳した場合だけ、その2文を1組として表示する。 */
 
+const normLen = s => s.replace(/[^A-Za-z0-9]/g, '').length;
+
+// 戻り値: [{ src, ja }]（翻訳サービスが区切った単位）
 async function translateChunk(s) {
   const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ja&dt=t&q='
             + encodeURIComponent(s);
   const res = await fetch(url);
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const data = await res.json();
-  return data[0].map(seg => seg[0]).join('');
+  return data[0].filter(seg => seg && seg[0] != null).map(seg => ({ src: seg[1] || '', ja: seg[0] }));
+}
+
+// 文の列 sents と訳の区切り segs を、文字位置が一致する境界でそろえてグループにする
+function alignGroups(sents, segs) {
+  const total = sents.reduce((n, s) => n + normLen(s.text), 0);
+  const segTotal = segs.reduce((n, g) => n + normLen(g.src), 0);
+  const whole = () => [{ n: sents.length, ja: segs.map(g => g.ja).join('').trim() }];
+  if (!total || Math.abs(total - segTotal) > Math.max(3, total * 0.05)) return whole();
+
+  const groups = [];
+  let si = 0, gi = 0, sPos = 0, gPos = 0, n = 0, ja = '';
+  while (si < sents.length || gi < segs.length) {
+    // 文・訳の区切りのうち、手前にある方を1つ進める
+    const sEnd = si < sents.length ? sPos + normLen(sents[si].text) : Infinity;
+    const gEnd = gi < segs.length ? gPos + normLen(segs[gi].src) : Infinity;
+    if (sEnd <= gEnd) { sPos = sEnd; si++; n++; }
+    if (gEnd <= sEnd) { gPos = gEnd; ja += segs[gi].ja; gi++; }
+    // 両方の区切りが同じ位置に来たら、そこまでを1組にする
+    if (sPos === gPos && n > 0) { groups.push({ n, ja: ja.trim() }); n = 0; ja = ''; }
+  }
+  if (n > 0) groups.push({ n, ja: ja.trim() });
+  else if (ja.trim() && groups.length) groups[groups.length - 1].ja += ja.trim();
+  return groups;
 }
 
 async function translateParagraph(par) {
+  // 長い段落は文の切れ目で 1500 文字程度ずつに分けて送る
   const chunks = [];
-  let cur = '';
+  let cur = [], len = 0;
   par.sents.forEach(s => {
-    const piece = (s.br ? '\n' : (cur ? ' ' : '')) + s.text;
-    if (cur && cur.length + piece.length > 1500) { chunks.push(cur); cur = s.text; }
-    else cur += piece;
+    if (cur.length && len + s.text.length > 1500) { chunks.push(cur); cur = []; len = 0; }
+    cur.push(s); len += s.text.length + 1;
   });
-  if (cur) chunks.push(cur);
-  const out = [];
-  for (const c of chunks) out.push(await translateChunk(c));
-  return out.join('');
+  if (cur.length) chunks.push(cur);
+  const groups = [];
+  for (const c of chunks) {
+    const text = c.map((s, k) => (k && s.br ? '\n' : (k ? ' ' : '')) + s.text).join('');
+    groups.push(...alignGroups(c, await translateChunk(text)));
+  }
+  return groups;
 }
 
 let transToken = 0;
 async function translateAll() {
   const token = ++transToken;
   const jobs = [];
-  paragraphs.forEach((p, i) => { if (p.jaAuto == null) jobs.push(i); });
+  paragraphs.forEach((p, i) => { if (!p.groups) jobs.push(i); });
   const total = paragraphs.length;
   let done = total - jobs.length;
   const status = $('#transStatus');
@@ -1496,15 +1534,14 @@ async function translateAll() {
       const i = jobs.shift();
       const par = paragraphs[i];
       try {
-        const ja = await translateParagraph(par);
+        const groups = await translateParagraph(par);
         if (token !== transToken) return;
-        par.jaAuto = ja; par.failed = false;
+        par.groups = groups; par.failed = false;
       } catch (e) {
         if (token !== transToken) return;
         par.failed = true;
       }
-      const box = document.querySelector(`[data-jp="${i}"]`);
-      if (box) setJaBox(box, par);
+      rerenderPar(i);
       done++;
       if (done < total) setStatus(`翻訳中… ${done}/${total} 段落`);
       saveSessionSoon();
@@ -1521,14 +1558,10 @@ async function translateAll() {
 async function retryOne(pi) {
   const par = paragraphs[pi];
   par.failed = false;
-  const box = document.querySelector(`[data-jp="${pi}"]`);
-  if (box) setJaBox(box, par);
-  try {
-    par.jaAuto = await translateParagraph(par);
-  } catch (e) {
-    par.failed = true;
-  }
-  if (box) setJaBox(box, par);
+  rerenderPar(pi);
+  try { par.groups = await translateParagraph(par); }
+  catch (e) { par.failed = true; }
+  rerenderPar(pi);
   saveSessionSoon();
 }
 
@@ -1707,7 +1740,7 @@ function saveSession() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       mode, enText: lastEnText, jaText: lastJaText,
-      parJa: paragraphs.map(p => p.heading && translateHeadingLocal(p.en) ? null : p.jaAuto)
+      parGroups: paragraphs.map(p => p.groups)
     }));
   } catch (e) { /* 容量超過などは無視 */ }
 }
@@ -1718,8 +1751,11 @@ function restoreSession() {
   if (!data || !data.enText) return false;
   mode = data.mode || 'auto';
   buildDoc(data.enText, data.jaText || '');
-  if (mode === 'auto' && Array.isArray(data.parJa) && data.parJa.length === paragraphs.length) {
-    paragraphs.forEach((p, i) => { if (data.parJa[i] != null) p.jaAuto = data.parJa[i]; });
+  if (mode === 'auto' && Array.isArray(data.parGroups) && data.parGroups.length === paragraphs.length) {
+    paragraphs.forEach((p, i) => {
+      const g = data.parGroups[i];
+      if (Array.isArray(g) && g.reduce((n, x) => n + x.n, 0) === p.sents.length) p.groups = g;
+    });
   }
   render();
   if (mode === 'auto') {
