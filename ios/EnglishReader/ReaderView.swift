@@ -1,0 +1,303 @@
+import SwiftUI
+import Translation
+import UIKit
+
+// MARK: - 対訳ビュー（読む画面）
+//
+// 英文1文 → 日本語訳1文 を交互に並べる。読み上げ中の文は薄い色でハイライトし、
+// その文が画面の上から 3 割ほどの位置に来るよう自動でスクロールする。
+// 文をタップすると、そこから読み上げる。自分でスクロールした直後は自動スクロールを少し控える。
+
+/// 文書を読み込んでから ReaderView を表示する
+struct ReaderScreen: View {
+    let docID: UUID
+    @State private var doc: ReaderDocument? = nil
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let doc {
+                ReaderView(doc: doc)
+            } else if failed {
+                ContentUnavailableView("文書を開けませんでした", systemImage: "exclamationmark.triangle")
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            if doc == nil {
+                let id = docID
+                let loaded = await Task.detached { DocumentStore.load(id) }.value
+                if let loaded { doc = loaded } else { failed = true }
+            }
+        }
+    }
+}
+
+struct ReaderView: View {
+    @StateObject private var model: ReaderModel
+    @EnvironmentObject var speech: SpeechController
+    @Environment(\.colorScheme) private var scheme
+
+    @AppStorage(AppSettings.fontSizeKey) private var fontSize = AppSettings.defaultFontSize
+    @AppStorage(AppSettings.highlightKey) private var highlight = "yellow"
+    @AppStorage(AppSettings.showJaKey) private var showJa = true
+    @AppStorage(AppSettings.autoScrollKey) private var autoScroll = true
+
+    @State private var userScrolledAt = Date.distantPast
+    @State private var showSettings = false
+    @State private var showOutline = false
+    @State private var jumpRow: Int? = nil
+    @State private var zoomFile: String? = nil
+
+    init(doc: ReaderDocument) {
+        _model = StateObject(wrappedValue: ReaderModel(doc: doc))
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.rows) { row in
+                        RowView(row: row,
+                                block: model.doc.blocks[row.block],
+                                activeIndex: row.speechRange.contains(speech.current) ? speech.current : nil,
+                                fontSize: fontSize,
+                                highlight: AppSettings.highlightColor(highlight, dark: scheme == .dark),
+                                showJa: showJa,
+                                folder: model.folder,
+                                onTap: { speech.play(from: $0) },
+                                onImageTap: { zoomFile = $0 })
+                            .id(row.id)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 60)
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { userScrolledAt = Date() }
+            }
+            .onChange(of: speech.current) { _, new in
+                model.readingPosition = new
+                guard autoScroll, Date().timeIntervalSince(userScrolledAt) > 4,
+                      let id = model.rowID(forSpeech: new) else { return }
+                withAnimation(.easeInOut(duration: 0.4)) {
+                    proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: 0.3))
+                }
+            }
+            .onChange(of: jumpRow) { _, id in
+                guard let id else { return }
+                proxy.scrollTo(id, anchor: .top)
+                jumpRow = nil
+            }
+            .onAppear {
+                // 前回読んでいた位置へ
+                if let id = model.rowID(forSpeech: model.doc.lastSentence), model.doc.lastSentence > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: 0.3)) }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) { playerBar }
+        .navigationTitle(model.doc.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showOutline = true } label: { Image(systemName: "list.bullet") }
+                Button { showSettings = true } label: { Image(systemName: "textformat.size") }
+            }
+        }
+        .sheet(isPresented: $showSettings) { SettingsView().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $showOutline) { outlineSheet }
+        .sheet(isPresented: Binding(get: { zoomFile != nil }, set: { if !$0 { zoomFile = nil } })) {
+            if let f = zoomFile, let img = UIImage(contentsOfFile: model.folder.appendingPathComponent(f).path) {
+                ZoomImageView(image: img)
+            }
+        }
+        // Apple の翻訳（端末内・無料）。translationConfig が設定されると動き出す
+        .translationTask(model.translationConfig) { session in
+            await model.translate(using: session)
+        }
+        .onAppear {
+            speech.load(texts: model.speechTexts, start: model.doc.lastSentence, title: model.doc.title)
+            model.readingPosition = model.doc.lastSentence
+            model.startTranslation()
+        }
+        .onDisappear {
+            model.saveProgress(speech.current)
+            speech.stop()
+        }
+    }
+
+    // MARK: 下の再生バー
+
+    private var playerBar: some View {
+        VStack(spacing: 6) {
+            if let status = model.translationStatus {
+                HStack {
+                    Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if status.contains("できません") {
+                        Button("再試行") { model.retryFailed() }.font(.caption)
+                    }
+                }
+            }
+            HStack(spacing: 28) {
+                Button { speech.previous() } label: { Image(systemName: "backward.end.fill") }
+                Button { speech.toggle() } label: {
+                    Image(systemName: speech.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 44))
+                }
+                Button { speech.next() } label: { Image(systemName: "forward.end.fill") }
+            }
+            .font(.title2)
+            Text("\(min(speech.current + 1, max(speech.count, 1))) / \(speech.count) 文")
+                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .background(.bar)
+    }
+
+    // MARK: 目次
+
+    private var outlineSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(Array(model.outline.enumerated()), id: \.offset) { _, item in
+                    Button {
+                        showOutline = false
+                        speech.move(to: item.speechIndex)
+                        jumpRow = item.rowID
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).foregroundStyle(.primary)
+                            if let ja = item.ja { Text(ja).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("目次")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { showOutline = false } } }
+        }
+    }
+}
+
+// MARK: - 1行ぶんの表示
+
+struct RowView: View {
+    let row: Row
+    let block: Block
+    let activeIndex: Int?
+    let fontSize: Double
+    let highlight: Color
+    let showJa: Bool
+    let folder: URL
+    let onTap: (Int) -> Void
+    let onImageTap: (String) -> Void
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !row.speechRange.isEmpty { onTap(row.speechRange.lowerBound) }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch row.content {
+        case .title(let en, let ja):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(en).font(.system(size: fontSize + 6, weight: .bold))
+                    .background(activeIndex != nil ? highlight : .clear)
+                if showJa, let ja { Text(ja).font(.system(size: fontSize)).foregroundStyle(.secondary) }
+            }
+            .padding(.top, 12).padding(.bottom, 6)
+
+        case .heading(let en, let ja):
+            VStack(alignment: .leading, spacing: 3) {
+                Text(en).font(.system(size: fontSize + 2, weight: .semibold))
+                    .background(activeIndex != nil ? highlight : .clear)
+                if showJa, let ja { Text(ja).font(.system(size: fontSize * 0.85, weight: .medium)).foregroundStyle(.secondary) }
+            }
+            .padding(.top, 26).padding(.bottom, 2)
+
+        case .figureImage(let file, let isTable):
+            Group {
+                if let file, let img = UIImage(contentsOfFile: folder.appendingPathComponent(file).path) {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                        .onTapGesture { onImageTap(file) }
+                } else {
+                    Text(isTable ? "［表］" : "［図］").foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 18)
+
+        case .pair(let from, let to, let ja, let pending, let failed):
+            let isCaption = block.kind == .figure
+            VStack(alignment: .leading, spacing: 3) {
+                Text(english(from: from, to: to))
+                    .font(.system(size: isCaption ? fontSize * 0.85 : fontSize))
+                    .foregroundStyle(block.isReference || isCaption ? .secondary : .primary)
+                    .lineSpacing(3)
+                if showJa && !block.isReference {
+                    if let ja, !ja.isEmpty {
+                        Text(ja)
+                            .font(.system(size: (isCaption ? fontSize * 0.85 : fontSize) * 0.88))
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(2)
+                    } else if pending {
+                        Text("…").foregroundStyle(.tertiary)
+                    } else if failed {
+                        Text("翻訳できませんでした").font(.caption).foregroundStyle(.red)
+                    }
+                }
+            }
+            .padding(.top, row.firstInBlock ? (isCaption ? 6 : 16) : 7)
+        }
+    }
+
+    /// 英文（from..<to 番目の文）。読み上げ中の文だけ背景色をつける。段落内の改行は保つ
+    private func english(from: Int, to: Int) -> AttributedString {
+        var out = AttributedString()
+        for si in from..<to where si < block.sentences.count {
+            let s = block.sentences[si]
+            if si > from { out += AttributedString(s.br ? "\n" : " ") }
+            var piece = AttributedString(s.text)
+            if let a = activeIndex, a == row.speechRange.lowerBound + (si - from) {
+                piece.backgroundColor = highlight
+            }
+            out += piece
+        }
+        return out
+    }
+}
+
+/// 図をタップしたときの拡大表示（ピンチで拡大）
+struct ZoomImageView: View {
+    let image: UIImage
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+
+    var body: some View {
+        NavigationStack {
+            ScrollView([.horizontal, .vertical]) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: UIScreen.main.bounds.width * scale * pinch)
+            }
+            .gesture(MagnifyGesture()
+                .updating($pinch) { v, s, _ in s = v.magnification }
+                .onEnded { v in scale = min(5, max(1, scale * v.magnification)) })
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { dismiss() } } }
+        }
+    }
+}
