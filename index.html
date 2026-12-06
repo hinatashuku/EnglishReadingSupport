@@ -94,9 +94,6 @@
   .btn-row { display: flex; gap: 12px; margin-top: 26px; align-items: center; flex-wrap: wrap; }
   .file-row { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; flex-wrap: wrap; }
   #fileStatus { font-size: 12.5px; color: var(--muted); }
-  .clean-row { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; font-size: 13px; }
-  .clean-row .row-line { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-  .clean-row label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .btn.small { padding: 4px 10px; font-size: 12.5px; }
   .deepl-box { display: none; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
   .deepl-box.on { display: block; }
@@ -261,16 +258,7 @@
     <input type="file" id="fileInput" accept=".pdf,.txt,application/pdf,text/plain" hidden>
     <span id="fileStatus">ファイルはこの画面にドラッグ＆ドロップでも読み込めます</span>
   </div>
-  <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;段落と改行はそのまま表示されます。PDFからのコピペで崩れている場合は、下の「整形」をオンにしてください。"></textarea>
-  <div class="clean-row">
-    <div class="row-line">
-      <label><input type="checkbox" id="paperMode" checked> 論文PDFモード（二段組の読み順復元・見出しの検出・図表の切り出し・数式 / 引用番号 / ヘッダーの除去）</label>
-    </div>
-    <div class="row-line">
-      <label><input type="checkbox" id="autoClean"> PDFからコピーした崩れたテキストを開始時に整形する（改行の結合・行末ハイフン・ページ番号/ヘッダーの除去）</label>
-      <button id="cleanBtn" class="btn small">今すぐ整形して確認</button>
-    </div>
-  </div>
+  <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;段落と改行はそのまま表示されます。PDFからコピーして改行が崩れたテキストは、自動で整えます。"></textarea>
 
   <label class="head">日本語訳の用意のしかた</label>
   <div class="mode-row">
@@ -560,6 +548,25 @@ function looksLikeHeading(l) {
     if (caps / words.length >= 0.75) return true;               // Title Case
   }
   return false;
+}
+
+// PDF からコピーして崩れたテキストか判定する。
+// 特徴：空行がほとんどなく、行の多くが文の途中で終わり、行の長さがそろっている（ページ幅で折り返されている）。
+// 段落ごとに空行があるテキストや、1行=1段落のテキストは「崩れていない」とみなし、そのまま使う。
+function looksLikePdfCopy(text) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n').map(l => l.trim());
+  const nonEmpty = lines.filter(Boolean);
+  if (nonEmpty.length < 6) return false;
+  const blanks = lines.length - nonEmpty.length;
+  const midSentence = nonEmpty.filter(l => !/[.!?:;。！？"”')\]]$/.test(l)).length / nonEmpty.length;
+  const lens = nonEmpty.map(l => l.length).sort((a, b) => a - b);
+  const median = lens[Math.floor(lens.length / 2)];
+  const hyphenEnds = nonEmpty.filter(l => /[a-z]-$/.test(l)).length;
+  const pageNums = nonEmpty.filter(l => /^\d{1,4}$/.test(l)).length;
+  const wrapped = median >= 35 && median <= 130 && midSentence >= 0.5;
+  // 空行で段落が区切られていて、その中だけ折り返されている場合は splitParagraphs が処理できる
+  const fewBlanks = blanks < nonEmpty.length * 0.15;
+  return (wrapped && fewBlanks) || hyphenEnds >= 3 || pageNums >= 2;
 }
 
 function cleanupText(raw) {
@@ -1376,7 +1383,7 @@ async function importFile(file) {
       status.textContent = 'PDF用ライブラリを読み込み中…';
       let text = null;
       paperDoc = null;
-      if ($('#paperMode').checked) {
+      {
         try {
           const items = await extractPaperText(file, (p, n, what) => {
             status.textContent = `${what || '論文PDFを解析中'}… ${p} / ${n}`;
@@ -2305,7 +2312,9 @@ function startReader() {
     alert('手動モードでは日本語訳を貼り付けてください。');
     return;
   }
-  if ($('#autoClean').checked) {
+  // PDF からコピーして崩れたテキスト（行の途中で改行・ページ番号など）なら自動で整える
+  const fromPdf = paperDoc && $('#enInput').value === paperDoc.text;
+  if (!fromPdf && looksLikePdfCopy(en)) {
     en = cleanupText(en);
     if (mode === 'manual') jaText = cleanupText(jaText);
   }
@@ -2358,12 +2367,6 @@ $('#setup').addEventListener('drop', e => {
   e.preventDefault();
   const f = e.dataTransfer.files && e.dataTransfer.files[0];
   if (f) importFile(f);
-});
-$('#cleanBtn').addEventListener('click', () => {
-  const ta = $('#enInput');
-  if (ta.value.trim()) ta.value = cleanupText(ta.value);
-  const ja = $('#jaInput');
-  if ($('#jaInputWrap').style.display === 'block' && ja.value.trim()) ja.value = cleanupText(ja.value);
 });
 
 $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
