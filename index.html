@@ -1855,9 +1855,11 @@ async function deeplUsage() {
 }
 
 async function translateParagraphDeepL(par, pi) {
-  // 文脈：前の段落・この段落・次の段落（見出しと図は除く）。context は課金対象外
-  const near = k => (paragraphs[k] && !paragraphs[k].figure) ? paragraphs[k].en : '';
-  const context = [near(pi - 1), par.en, near(pi + 1)].filter(Boolean).join('\n\n').slice(0, 6000);
+  // 文脈：前の段落とこの段落（context は課金対象外）。
+  // 見出し・図・後ろの段落は入れない（DeepL が文脈の一部、特に直後の見出しを訳文に混ぜることがあるため）
+  const prev = paragraphs[pi - 1];
+  const prevText = prev && !prev.figure && !prev.heading ? prev.en : '';
+  const context = [prevText, par.en].filter(Boolean).join('\n\n').slice(-6000);
   const texts = par.sents.map(s => s.text);
   const out = [];
   for (let k = 0; k < texts.length; k += 40) {            // 1回の送信は40文まで
@@ -1865,6 +1867,11 @@ async function translateParagraphDeepL(par, pi) {
     if (!body.translations) throw new Error('DeepL の応答が不正です');
     out.push(...body.translations.map(t => t.text));
   }
+  // 念のため：訳の末尾に、原文にない見出し番号（"2. 調査地域" など）がくっついていたら取り除く
+  out.forEach((ja, k) => {
+    const m = ja.match(/^([\s\S]*?[。．.!?！？」』)）])\s*(?:\d{1,2}(?:\.\d{1,2})*\.?|[IVX]{1,5}\.)\s*[^。．\s]{1,40}$/);
+    if (m && !/\d\.?\s*[A-Z][^.]*$/.test(texts[k].trim().replace(/[.!?]$/, ''))) out[k] = m[1];
+  });
   return out.map(ja => ({ n: 1, ja }));
 }
 
