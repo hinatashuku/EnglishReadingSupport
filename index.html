@@ -1417,12 +1417,67 @@ async function importFile(file) {
 
 /* ================= build & render ================= */
 
+/* ---- 図表を「本文で最初に言及された段落の直後」へ移す ----
+ * キャプションの "Fig. 3." "Table 2" から番号を読み取り、本文の段落の中で
+ * "Fig. 3" "Figs. 3 and 4" "Figure 3a" "Tables 2–3" などと最初に出てくる段落を探す。
+ * 見つからない図表は、PDF上の位置のまま残す。 */
+function figLabel(caption) {
+  const m = (caption || '').match(/^(Fig(?:ure)?s?\.?|Table|Scheme|Chart|Plate)\s*([0-9]+)/i);
+  if (!m) return null;
+  return (/^tab/i.test(m[1]) ? 'T' : 'F') + parseInt(m[2], 10);
+}
+function mentionedLabels(text) {
+  const out = new Set();
+  const re = /\b(Fig(?:ure)?s?\.?|Tables?)\s*((?:\d+[a-z]?(?:\s*(?:,|and|&|–|-|to)\s*(?=\d))?)+)/gi;
+  let m;
+  while ((m = re.exec(text))) {
+    const kind = /^tab/i.test(m[1]) ? 'T' : 'F';
+    const parts = m[2].split(/\s*(,|and|&)\s*/).filter(x => /\d/.test(x));
+    for (const part of parts) {
+      const r = part.match(/(\d+)[a-z]?\s*(?:–|-|to)\s*(\d+)/);
+      if (r) { for (let n = +r[1]; n <= +r[2] && n - r[1] < 30; n++) out.add(kind + n); }
+      else out.add(kind + parseInt(part, 10));
+    }
+  }
+  return out;
+}
+function placeFiguresAfterMention(items) {
+  const figs = items.filter(it => it.type === 'figure');
+  const rest = items.filter(it => it.type !== 'figure');
+  const firstMention = new Map();           // ラベル → 最初に言及した段落（rest 内の位置）
+  rest.forEach((it, k) => {
+    if (it.type !== 'para') return;
+    for (const lb of mentionedLabels(it.text)) if (!firstMention.has(lb)) firstMention.set(lb, k);
+  });
+  // 言及がない図表は、元の並びで直前にあった本文要素の後ろに残す
+  const anchorOf = new Map();
+  let lastRest = -1;
+  for (const it of items) {
+    if (it.type === 'figure') {
+      const lb = figLabel(it.caption);
+      anchorOf.set(it, lb && firstMention.has(lb) ? firstMention.get(lb) : lastRest);
+    } else lastRest = rest.indexOf(it);
+  }
+  const out = [];
+  const pending = figs.slice();
+  const flushAt = k => {
+    const here = pending.filter(f => anchorOf.get(f) === k);
+    // 同じ段落の後ろに複数あるときは、図→表、番号順に並べる
+    here.sort((a, b) => (figLabel(a.caption) || 'Z').localeCompare(figLabel(b.caption) || 'Z', 'en', { numeric: true }));
+    out.push(...here);
+  };
+  flushAt(-1);
+  rest.forEach((it, k) => { out.push(it); flushAt(k); });
+  return out;
+}
+
 // items があれば（PDF の構造つき読み込み）その構造をそのまま使い、なければテキストから段落を推定する
 function buildDoc(enText, jaText, items) {
   lastEnText = enText; lastJaText = jaText || ''; lastItems = items || null;
   const mk = (en, extra) => ({ en, sents: splitParagraphSentences(en), ja: null, groups: null, failed: false, heading: false, ...extra });
   let enPars;
   if (items) {
+    items = placeFiguresAfterMention(items);
     paragraphs = items.map(it => {
       if (it.type === 'title') return mk(it.text, { heading: true, title: true });
       if (it.type === 'heading') return mk(it.text, { heading: true });
