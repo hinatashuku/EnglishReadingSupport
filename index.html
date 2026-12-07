@@ -859,7 +859,7 @@ function extractPaperPageLines(page, tc, pageW, pageH, boldCache) {
         const name = ((f && f.name) || '').replace(/^[A-Z]{6}\+/, '');
         // "Times-Bold" "AdvGulliv-B" "Arial,BoldItalic" "NimbusSan-BoldIta" など
         style.bold = /bold|black|heavy|semibold|demi|[-,](B|Bd|BI|BIt|SB|Sb|Hv)$/i.test(name) || !!(f && f.bold);
-        style.italic = /italic|oblique|[-,](I|It|BI|BIt|Ita)$/i.test(name) || !!(f && f.italic);
+        style.italic = /italic|oblique|[-,](I|It|BI|BIt|Ita|Ital|BoldItal)$/i.test(name) || !!(f && f.italic);
       } catch (e) { /* フォント名が取れない場合は標準扱い */ }
       boldCache.set(it.fontName, style);
     }
@@ -1459,7 +1459,13 @@ function buildPaperDoc(pages) {
         const ln = lines[i];
         i++;
         const t = ln.text;
-        if (looksLikeHeadingP(ln, bodySize)) {
+        // 番号つきの小見出し（"2.1.1. TerraSAR-X/TanDEM-X" のように本文と同じ字体のもの）：
+        // 段落の切れ目にあり、行の途中で終わり、文末記号で終わらない短い行
+        const lastPara = paraLines[paraLines.length - 1];
+        const numberedSub = /^\d{1,2}(?:\.\d{1,2}){1,3}\.?\s+[A-Z]/.test(t) && t.length < 90
+          && !/[.,;:]$/.test(t) && ((ln.x1 - ln.x0) < blockW * 0.75 || (ln.x1 - ln.x0) < pg.w * 0.35)
+          && (!lastPara || /[.!?:]["')\]]?$/.test(lastPara)) && Math.abs(ln.size - bodySize) <= 0.6;
+        if (numberedSub || looksLikeHeadingP(ln, bodySize)) {
           flushPara();
           inRefs = RE_REFS_HEAD.test(t.trim());
           out.push(['heading', cleanInlineP(t)]);
