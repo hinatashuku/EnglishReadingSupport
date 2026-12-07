@@ -246,6 +246,29 @@
     border: 1px dashed var(--border); border-radius: 8px;
     color: var(--muted); font-size: 12px; letter-spacing: .05em;
   }
+  /* ---------- PDF保存（印刷）用のレイアウト ---------- */
+  @page { size: A4; margin: 15mm 14mm 16mm; }
+  @media print {
+    :root {
+      --bg: #fff; --panel: #fff; --text: #111; --muted: #555; --border: #d6d6d2;
+      --read-size: 10.5pt;
+    }
+    body { padding-bottom: 0; line-height: 1.6; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    #setup, #player, #warnBanner, #adBar, #noTTS, #transStatus { display: none !important; }
+    #reader { display: block !important; }
+    #doc { max-width: none !important; margin: 0 !important; padding: 0 !important; }
+    /* 読み上げ中のハイライトは印刷しない */
+    .sent, .sent.active, .sent.hl { background: none !important; box-shadow: none !important; }
+    .active-par { background: none !important; }
+    /* 英文と訳のペア・図・数式がページの境目で切れないようにする */
+    .pair, .row, .fig-img, .par.figure, .rows.figure { break-inside: avoid; page-break-inside: avoid; }
+    .par.heading, .rows.heading { break-after: avoid; page-break-after: avoid; }
+    .par.heading:not(.title) { padding-top: 14pt; }
+    .par { padding: 8pt 0; }
+    .pair { margin-bottom: 6pt; }
+    .fig-img img { max-height: 200mm; border: none; }
+    .par.figure, .rows.figure { padding: 8pt 0; }
+  }
 </style>
 </head>
 <body>
@@ -336,6 +359,7 @@
       <button id="layoutBtn" class="icon-btn wide" title="縦一列 ⇔ 左右対訳の切り替え">⇄ 左右表示</button>
       <button id="fontMinus" class="icon-btn" title="文字を小さく" style="font-size:12px">A−</button>
       <button id="fontPlus" class="icon-btn" title="文字を大きく">A＋</button>
+      <button id="exportPdfBtn" class="icon-btn wide" title="対訳全体をPDFとして保存（印刷画面で「PDFに保存」を選ぶ）">PDF保存</button>
       <select id="hlSel" title="読み上げ中の文のハイライト色">
         <option value="yellow">色：黄</option>
         <option value="green">色：緑</option>
@@ -1698,6 +1722,31 @@ function detectChapters() {
   chapters.forEach((ch, ci) => { ch.startSent = sentChap.indexOf(ci); });
 }
 
+/* ---- PDF保存 ----
+ * ブラウザの印刷機能を使う。印刷画面の「送信先」で「PDFに保存」を選ぶとPDFになる。
+ * 章ごと表示中でも全章を出し、図・数式の画像を読み込み終えてから印刷画面を開く。 */
+async function exportPdf() {
+  const pending = paragraphs.filter(p => !p.noRead && !p.groups && !p.failed).length;
+  if (mode !== 'manual' && pending && !confirm(`まだ翻訳中の段落が ${pending} 個あります。訳が入っていない部分があるまま保存しますか？`)) return;
+  // 全章を表示
+  $$('#doc [data-c]').forEach(elm => { elm.style.display = ''; });
+  // 図・数式の画像（遅延読み込み）をすべて読み込む
+  const imgs = $$('#doc img');
+  imgs.forEach(img => { img.loading = 'eager'; });
+  await Promise.all(imgs.map(img => img.decode().catch(() => {})));
+  // 保存ファイル名の候補になるタイトル（論文タイトル、なければ最初の見出し）
+  const oldTitle = document.title;
+  const t = paragraphs.find(p => p.title) || paragraphs.find(p => p.heading);
+  if (t && t.en) document.title = '対訳_' + t.en.replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60).trim();
+  const restore = () => {
+    document.title = oldTitle;
+    applyChapterVisibility();
+    window.removeEventListener('afterprint', restore);
+  };
+  window.addEventListener('afterprint', restore);
+  window.print();
+}
+
 /* ---- 章送り ---- */
 
 function applyChapterVisibility() {
@@ -2482,6 +2531,7 @@ $('#chapPrev').addEventListener('click', () =>
   setChapter((curChapter >= 0 ? curChapter : chapterOfCur()) - 1));
 $('#chapNext').addEventListener('click', () =>
   setChapter((curChapter >= 0 ? curChapter : chapterOfCur()) + 1));
+$('#exportPdfBtn').addEventListener('click', exportPdf);
 $('#chapSel').addEventListener('change', e => setChapter(parseInt(e.target.value, 10)));
 
 function updateLayoutBtn() {
