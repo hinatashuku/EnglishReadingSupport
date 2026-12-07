@@ -149,7 +149,7 @@ enum PaperPDFParser {
         let bold = name.reMatch(#"(?i)bold|black|heavy|semibold|demi"#)
             || name.reMatch(#"[-,](B|Bd|BI|BIt|SB|Sb|Hv|Medi)$"#) || traits.contains(.traitBold)
         let italic = name.reMatch(#"(?i)italic|oblique"#)
-            || name.reMatch(#"[-,](I|It|BI|BIt|Ita)$"#) || traits.contains(.traitItalic)
+            || name.reMatch(#"[-,](I|It|BI|BIt|Ita|Ital|BoldItal)$"#) || traits.contains(.traitItalic)
         return (bold, italic)
     }
 
@@ -861,7 +861,14 @@ enum PaperPDFParser {
                     let ln = lines[i]
                     i += 1
                     let t = ln.text
-                    if looksLikeHeading(ln, bodySize: bodySize) {
+                    // 番号つきの小見出し（"2.1.1. TerraSAR-X/TanDEM-X" のように本文と同じ字体のもの）：
+                    // 段落の切れ目にあり、行の途中で終わり、文末記号で終わらない短い行
+                    let lineW = ln.x1 - ln.x0
+                    let lastParaEnds = paraLines.last.map { $0.reMatch(#"[.!?:]["')\]]?$"#) } ?? true
+                    let numberedSub = t.reMatch(#"^\d{1,2}(?:\.\d{1,2}){1,3}\.?\s+[A-Z]"#) && t.count < 90
+                        && !t.reMatch(#"[.,;:]$"#) && (lineW < blockW * 0.75 || lineW < pg.w * 0.35)
+                        && lastParaEnds && abs(ln.size - bodySize) <= 0.6
+                    if numberedSub || looksLikeHeading(ln, bodySize: bodySize) {
                         flushPara()
                         inRefs = t.trimmed.reMatch(refsHead)
                         out.append(.heading(cleanInline(t)))
