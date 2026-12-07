@@ -12,6 +12,7 @@ enum AppSettings {
     static let highlightKey = "highlight"
     static let showJaKey = "showJapanese"
     static let autoScrollKey = "autoScroll"
+    static let translationQualityKey = "translationHighQuality"
 
     static let defaultRate = 0.48          // AVSpeechUtterance の標準は 0.5
     static let defaultFontSize = 18.0
