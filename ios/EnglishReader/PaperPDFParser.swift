@@ -78,7 +78,8 @@ enum PaperPDFParser {
     static let refsHead = #"(?i)^(?:\d{1,2}\.?\s+)?(References|Bibliography|Works\s+Cited)\b\.?\s*$"#
     static let sectionWordRe = #"(?i)^(Abstract|Introduction|Conclusions?|References|Acknowledg\w*|Appendix|Related\s+Works?|Methods?|Results|Discussion|Background|Bibliography)\b"#
     static let supCite = #"^[\d,–\-\s*†‡§]+$"#
-    static let figCap = #"(?i)^(Fig(?:ure)?s?\.?|Scheme|Chart|Plate)\s*[0-9IVX]+[a-z]?\s*[.:|]"#
+    // "Fig. 3." "Figure 3:" のほか、Springer の "Fig. 3 Path and ..."（番号のあとに区切りなし）も
+    static let figCap = #"(?i)^(Fig(?:ure)?s?\.?|Scheme|Chart|Plate)\s*[0-9IVX]+[a-z]?(?:\s*[.:|]|\s+(?-i:[A-Z]))"#
     static let tabCap = #"(?i)^Table\s*[0-9IVX]+[a-z]?\s*([.:|]|$)"#
     static let mathChars: Set<Character> = Set(
         "=+−-×·*/<>≤≥≈≃≅≠∼∝±∓∑∏∫∮∂∇√∞∈∉⊂⊆∪∩∀∃→←↔⇒⇔≡⟨⟩|‖{}^_" +
@@ -90,7 +91,9 @@ enum PaperPDFParser {
 
     /// PDF を解析してブロック列を返す。図の画像は figureDir に保存する。
     /// 論文として読めなかった場合は、ページの文字列を整形したテキストから作る。
-    static func parse(url: URL, figureDir: URL, progress: @escaping (String) -> Void) throws -> (title: String?, blocks: [Block]) {
+    /// jsPages：Web版と同じ pdf.js で取り出した文字（あればこちらを使う。なければ PDFKit で取り出す）
+    static func parse(url: URL, figureDir: URL, jsPages: [JSTextPage]? = nil,
+                      progress: @escaping (String) -> Void) throws -> (title: String?, blocks: [Block]) {
         guard let doc = PDFDocument(url: url) else {
             throw NSError(domain: "EnglishReader", code: 1, userInfo: [NSLocalizedDescriptionKey: "PDFを開けませんでした"])
         }
@@ -98,7 +101,11 @@ enum PaperPDFParser {
         for p in 0..<doc.pageCount {
             progress("PDFを解析中… \(p + 1) / \(doc.pageCount)")
             guard let page = doc.page(at: p) else { continue }
-            pages.append(extractPageLines(page))
+            if let jsPages, jsPages.count == doc.pageCount {
+                pages.append(extractPageLines(page, items: jsPages[p].items))
+            } else {
+                pages.append(extractPageLines(page))
+            }
         }
         let bodySize = paperBodySize(pages)
         let repeated = paperRepeatedEdges(pages)
@@ -153,6 +160,16 @@ enum PaperPDFParser {
         return (bold, italic)
     }
 
+    /// pdf.js で取り出した文字のかたまりから行を作る（Web版の extractPaperPageLines と同じ）
+    static func extractPageLines(_ page: PDFPage, items: [JSTextItem]) -> PPage {
+        let box = page.bounds(for: .mediaBox)
+        let runs = items.map { it in
+            Run(str: it.s, x: CGFloat(it.x) - box.minX, y: CGFloat(it.y) - box.minY, w: CGFloat(it.w),
+                size: CGFloat(it.size), bold: it.b, italic: it.i, isSpace: false)
+        }
+        return linesFromRuns(runs, pageW: box.width, pageH: box.height, gapFactor: 0.12)
+    }
+
     static func extractPageLines(_ page: PDFPage) -> PPage {
         let box = page.bounds(for: .mediaBox)
         let pageW = box.width, pageH = box.height
@@ -168,7 +185,10 @@ enum PaperPDFParser {
             defer { i = r.location + r.length }
             let ch = ns.substring(with: r)
             if ch == "\n" || ch == "\r" { continue }
-            let rect = page.characterBounds(at: r.location)
+            // characterBounds(at:) は PDF によって位置が数文字ぶんずれる（PDFKit の不具合）ため、
+            // 1文字ぶんの選択範囲の位置を使う。こちらは文字と位置が正しく対応する
+            guard let sel = page.selection(for: r) else { continue }
+            let rect = sel.bounds(for: page)
             if rect.isNull || rect.isInfinite || (rect.width <= 0 && rect.height <= 0) { continue }
             let isSpace = ch.trimmingCharacters(in: .whitespaces).isEmpty
             var font: UIFont? = nil
@@ -182,6 +202,11 @@ enum PaperPDFParser {
                             size: size, bold: st.bold, italic: st.italic, isSpace: isSpace))
         }
 
+        return linesFromRuns(runs, pageW: pageW, pageH: pageH, gapFactor: 0.15)
+    }
+
+    private static func linesFromRuns(_ runsIn: [Run], pageW: CGFloat, pageH: CGFloat, gapFactor: CGFloat) -> PPage {
+        var runs = runsIn
         // 高さ（y座標）でまとめる。PDF の座標は y が大きいほど上
         runs.sort { $0.y != $1.y ? $0.y > $1.y : $0.x < $1.x }
         var clusters: [Cluster] = []
@@ -212,7 +237,12 @@ enum PaperPDFParser {
             var prev: Run? = nil
             for r in items {
                 if !r.isSpace {
-                    if let p = prev, r.x - (p.x + p.w) > max(10, c.size * 2.2) {
+                    // 段の間の溝：大きな隙間、または、ページ中央付近にある文字1つぶん以上の隙間
+                    // （溝が狭い二段組で、左右の段の行が1行につながるのを防ぐ）
+                    let gap = r.x - ((prev?.x ?? 0) + (prev?.w ?? 0))
+                    let midGutter = gap > max(8, c.size * 0.9) && prev.map { $0.x + $0.w } ?? 0 < pageW * 0.62
+                        && r.x > pageW * 0.38
+                    if prev != nil, gap > max(10, c.size * 2.2) || midGutter {
                         if !seg.isEmpty { segs.append(seg) }
                         seg = []
                     }
@@ -223,7 +253,7 @@ enum PaperPDFParser {
             if !seg.isEmpty { segs.append(seg) }
             var rowLines: [PLine] = []
             for sg in segs {
-                if let ln = segToLine(sg, cluster: c, pageH: pageH) { lines.append(ln); rowLines.append(ln) }
+                if let ln = segToLine(sg, cluster: c, pageH: pageH, gapFactor: gapFactor) { lines.append(ln); rowLines.append(ln) }
             }
             // 同じ高さの右端に "(3)" だけの行がある = 数式の行。その左にある部分も数式とみなす
             if rowLines.count >= 2, let last = rowLines.last,
@@ -234,11 +264,11 @@ enum PaperPDFParser {
         return PPage(lines: lines, w: pageW, h: pageH)
     }
 
-    private static func segToLine(_ seg: [Run], cluster: Cluster, pageH: CGFloat) -> PLine? {
+    private static func segToLine(_ seg: [Run], cluster: Cluster, pageH: CGFloat, gapFactor: CGFloat) -> PLine? {
         // 上付きの小さな数字（引用番号）を除く。1文字ずつなので、上付きの連続をまとめて判定する
         let kept = seg.filter { r in
             !(r.size < cluster.size * 0.82 && r.y - cluster.y > cluster.size * 0.15 && !r.isSpace
-              && r.str.reMatch(supCite))
+              && r.str.trimmed.reMatch(supCite))
         }
         let nonSpace = kept.filter { !$0.isSpace }
         guard let first = nonSpace.first, let last = nonSpace.last else { return nil }
@@ -254,14 +284,15 @@ enum PaperPDFParser {
             }
             if let p = prev {
                 let gap = r.x - (p.x + p.w)
-                if gap > max(1, cluster.size * 0.15) && !text.hasSuffix(" ") { text += " " }
+                if gap > max(1, cluster.size * gapFactor) && !text.hasSuffix(" ") && !r.str.hasPrefix(" ") { text += " " }
             }
             text += r.str
+            let n = r.str.count
             let key = (r.size * 10).rounded() / 10
-            sizeCount[key, default: 0] += 1
-            if r.bold { boldChars += 1 }
-            if r.italic { italicChars += 1 }
-            total += 1
+            sizeCount[key, default: 0] += n
+            if r.bold { boldChars += n }
+            if r.italic { italicChars += n }
+            total += n
             prev = r
         }
         text = TextProcessing.normalizeChars(text).reReplace(#"\s+"#, " ").trimmed
@@ -865,10 +896,19 @@ enum PaperPDFParser {
                     // 段落の切れ目にあり、行の途中で終わり、文末記号で終わらない短い行
                     let lineW = ln.x1 - ln.x0
                     let lastParaEnds = paraLines.last.map { $0.reMatch(#"[.!?:]["')\]]?$"#) } ?? true
-                    let numberedSub = t.reMatch(#"^\d{1,2}(?:\.\d{1,2}){1,3}\.?\s+[A-Z]"#) && t.count < 90
-                        && !t.reMatch(#"[.,;:]$"#) && (lineW < blockW * 0.75 || lineW < pg.w * 0.35)
+                    // "1. Introduction" のような大見出しも同じ字体のことがある（PDFKit が太字を教えてくれない PDF も多い）
+                    let shortLine = lineW < blockW * 0.75 || lineW < pg.w * 0.35
+                    let numberedSub = t.reMatch(#"^\d{1,2}(?:\.\d{1,2}){0,3}\.?\s+[A-Z]"#) && t.count < 90
+                        && !t.reMatch(#"[.,;:!?]$"#) && shortLine
                         && lastParaEnds && abs(ln.size - bodySize) <= 0.6
-                    if numberedSub || looksLikeHeading(ln, bodySize: bodySize) {
+                    // 番号のない決まった見出し（Abstract / Acknowledgements / References など）だけの短い行
+                    let namedHead = t.count < 50 && shortLine && lastParaEnds
+                        && TextProcessing.stripHeadNum(t.trimmed).reMatch(TextProcessing.sectionName)
+                    // 太字だけの短い行（番号のない小見出し。Springer の論文など）
+                    let boldHead = ln.bold && t.count < 80 && shortLine && lastParaEnds && t.reMatch("^[A-Z]")
+                        && !t.reMatch(#"[.,;:!?]$"#) && ln.size >= bodySize - 1.2
+                        && t.split(separator: " ").count <= 12
+                    if numberedSub || namedHead || boldHead || looksLikeHeading(ln, bodySize: bodySize) {
                         flushPara()
                         inRefs = t.trimmed.reMatch(refsHead)
                         out.append(.heading(cleanInline(t)))

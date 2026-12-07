@@ -26,10 +26,13 @@ enum Importer {
     }
 
     /// PDF ファイルから（図の画像は文書フォルダに保存）
-    static func fromPDF(url: URL, displayName: String, progress: @escaping (String) -> Void) throws -> ReaderDocument {
+    static func fromPDF(url: URL, displayName: String, progress: @escaping (String) -> Void) async throws -> ReaderDocument {
         let id = UUID()
         let dir = DocumentStore.folder(for: id)
-        let (title, blocks) = try PaperPDFParser.parse(url: url, figureDir: dir, progress: progress)
+        // Web版と同じ pdf.js で文字を取り出す（失敗したら PDFKit で取り出す）
+        progress("PDFの文字を読み取り中…")
+        let jsPages = await PDFJSText.extract(url: url)
+        let (title, blocks) = try PaperPDFParser.parse(url: url, figureDir: dir, jsPages: jsPages, progress: progress)
         if blocks.isEmpty { throw ImportError.empty }
         return ReaderDocument(id: id, title: title ?? displayName, source: displayName, createdAt: Date(), blocks: blocks)
     }
@@ -52,7 +55,7 @@ enum Importer {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
             try data.write(to: tmp)
             defer { try? FileManager.default.removeItem(at: tmp) }
-            return try fromPDF(url: tmp, displayName: url.lastPathComponent, progress: progress)
+            return try await fromPDF(url: tmp, displayName: url.lastPathComponent, progress: progress)
         }
         let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         let (title, blocks) = HTMLExtractor.extract(html)

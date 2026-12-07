@@ -134,7 +134,7 @@ struct LibraryView: View {
         importer.run(store: store, onDone: open) { progress in
             defer { try? FileManager.default.removeItem(at: tmp) }
             if isPDF {
-                return try Importer.fromPDF(url: tmp, displayName: name, progress: progress)
+                return try await Importer.fromPDF(url: tmp, displayName: name, progress: progress)
             }
             let data = try Data(contentsOf: tmp)
             let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)

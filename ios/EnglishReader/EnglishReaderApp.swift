@@ -10,6 +10,9 @@ struct EnglishReaderApp: App {
     init() {
         // 消音スイッチがオンでも読み上げが聞こえ、画面を消しても続くようにする
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        #if DEBUG
+        DebugParse.runIfRequested()
+        #endif
     }
 
     var body: some Scene {

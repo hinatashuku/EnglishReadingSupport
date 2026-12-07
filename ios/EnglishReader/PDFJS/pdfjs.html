@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<!-- Web版と同じ pdf.js（3.11.174）で、PDFの文字を位置・大きさ・字体つきで取り出すためのページ。画面には出さない -->
+<script src="pdf.worker.min.js"></script>
+<script src="pdf.min.js"></script>
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// Web版の extractPaperPageLines と同じ取り出し方（回転した文字は除く・太字/斜体はフォント名から判定）
+async function extractAll(b64) {
+  const doc = await pdfjsLib.getDocument({ data: b64ToBytes(b64), isEvalSupported: false }).promise;
+  const pages = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const page = await doc.getPage(p);
+    // 字体の名前（太字・斜体の判定に使う）を読み込むため、先に描画命令を解析しておく
+    try { await page.getOperatorList(); } catch (e) {}
+    const tc = await page.getTextContent();
+    const styleCache = new Map();
+    const items = [];
+    for (const it of tc.items) {
+      if (!it.str || !it.str.trim()) continue;
+      const tr = it.transform;
+      if (Math.abs(tr[1]) > 0.01 || Math.abs(tr[2]) > 0.01) continue;
+      const size = Math.abs(tr[3]) || Math.abs(tr[0]) || it.height || 0;
+      if (size <= 0) continue;
+      let st = styleCache.get(it.fontName);
+      if (st === undefined) {
+        st = { b: false, i: false };
+        try {
+          const f = page.commonObjs.get(it.fontName);
+          const name = ((f && f.name) || '').replace(/^[A-Z]{6}\+/, '');
+          st.b = /bold|black|heavy|semibold|demi|[-,](B|Bd|BI|BIt|SB|Sb|Hv)$/i.test(name) || !!(f && f.bold);
+          st.i = /italic|oblique|[-,](I|It|BI|BIt|Ita|Ital|BoldItal)$/i.test(name) || !!(f && f.italic);
+        } catch (e) { /* フォント名が取れない場合は標準扱い */ }
+        styleCache.set(it.fontName, st);
+      }
+      items.push({ s: it.str, x: tr[4], y: tr[5], w: it.width || 0, size: size, b: st.b, i: st.i });
+    }
+    pages.push({ items: items });
+    page.cleanup();
+  }
+  await doc.destroy();
+  return JSON.stringify(pages);
+}
+</script>
+</head><body></body></html>
