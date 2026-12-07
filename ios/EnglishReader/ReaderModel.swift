@@ -72,7 +72,7 @@ final class ReaderModel: ObservableObject {
             case .figure, .paragraph:
                 var first = true
                 if b.kind == .figure {
-                    add(.figureImage(file: b.figureFile, isTable: b.isTable), base..<base, first: true)
+                    add(.figureImage(file: b.figureFile, isTable: b.isTable, eqWidth: b.equationWidth), base..<base, first: true)
                     first = false
                 }
                 // 訳の組（groups）ごとに1行。まだ訳がなければ1文ずつ
@@ -85,7 +85,7 @@ final class ReaderModel: ObservableObject {
                     let n = g?.count ?? 1
                     let to = from + n
                     add(.pair(from: from, to: to, ja: g?.ja,
-                              pending: g == nil && !b.isReference && !b.translationFailed,
+                              pending: g == nil && b.needsTranslation && !b.translationFailed,
                               failed: g == nil && b.translationFailed),
                         range(from, to), first: first)
                     first = false
@@ -168,7 +168,15 @@ final class ReaderModel: ObservableObject {
             var requests: [TranslationSession.Request] = []
             var plan: [(block: Int, chunks: [[Sentence]])] = []
             for bi in batch {
-                let cs = chunks(of: doc.blocks[bi])
+                let block = doc.blocks[bi]
+                if block.isReference {
+                    // 参考文献はタイトルだけを訳す
+                    let title = block.refTitle ?? ""
+                    plan.append((bi, [[Sentence(text: title)]]))
+                    requests.append(TranslationSession.Request(sourceText: title, clientIdentifier: "\(bi):0"))
+                    continue
+                }
+                let cs = chunks(of: block)
                 plan.append((bi, cs))
                 for (ci, c) in cs.enumerated() {
                     requests.append(TranslationSession.Request(sourceText: joinForTranslation(c), clientIdentifier: "\(bi):\(ci)"))
@@ -184,7 +192,9 @@ final class ReaderModel: ObservableObject {
                     for (ci, c) in cs.enumerated() {
                         guard let ja = byID["\(bi):\(ci)"] else { ok = false; break }
                         let block = doc.blocks[bi]
-                        if block.kind == .heading || block.kind == .title || c.count == 1 {
+                        if block.isReference {
+                            groups.append(TransGroup(count: block.sentences.count, ja: "題：" + ja.trimmed))
+                        } else if block.kind == .heading || block.kind == .title || c.count == 1 {
                             groups.append(TransGroup(count: c.count, ja: ja.trimmed))
                         } else {
                             groups.append(contentsOf: Aligner.align(en: c.map(\.text), ja: TextProcessing.splitJapanese(ja)))

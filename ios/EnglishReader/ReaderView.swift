@@ -259,9 +259,17 @@ struct RowView: View {
             }
             .padding(.top, 26).padding(.bottom, 2)
 
-        case .figureImage(let file, let isTable):
+        case .figureImage(let file, let isTable, let eqWidth):
             Group {
-                if let file, let img = UIImage(contentsOfFile: folder.appendingPathComponent(file).path) {
+                if let eqWidth, let file, let img = UIImage(contentsOfFile: folder.appendingPathComponent(file).path) {
+                    // 数式：PDF上の大きさの約1.4倍（画面より広ければ画面幅）。枠は付けない
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: CGFloat(max(eqWidth, 40) * 1.4))
+                        .frame(maxWidth: .infinity)
+                        .onTapGesture { onImageTap(file) }
+                } else if let file, let img = UIImage(contentsOfFile: folder.appendingPathComponent(file).path) {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFit()
@@ -273,19 +281,20 @@ struct RowView: View {
                     Text(isTable ? "［表］" : "［図］").foregroundStyle(.secondary)
                 }
             }
-            .padding(.top, 18)
+            .padding(.top, eqWidth != nil ? 8 : 18)
 
         case .pair(let from, let to, let ja, let pending, let failed):
             let isCaption = block.kind == .figure
+            let small = isCaption || block.isReference     // キャプションと参考文献は小さめ
             VStack(alignment: .leading, spacing: 3) {
                 Text(english(from: from, to: to))
-                    .font(.system(size: isCaption ? fontSize * 0.85 : fontSize))
-                    .foregroundStyle(block.isReference || isCaption ? .secondary : .primary)
+                    .font(.system(size: small ? fontSize * 0.85 : fontSize))
+                    .foregroundStyle(small ? .secondary : .primary)
                     .lineSpacing(3)
-                if showJa && !block.isReference {
+                if showJa {
                     if let ja, !ja.isEmpty {
                         Text(ja)
-                            .font(.system(size: (isCaption ? fontSize * 0.85 : fontSize) * 0.88))
+                            .font(.system(size: (small ? fontSize * 0.85 : fontSize) * 0.88))
                             .foregroundStyle(.secondary)
                             .lineSpacing(2)
                     } else if pending {
@@ -295,7 +304,7 @@ struct RowView: View {
                     }
                 }
             }
-            .padding(.top, row.firstInBlock ? (isCaption ? 6 : 16) : 7)
+            .padding(.top, row.firstInBlock ? (isCaption ? 6 : (block.isReference ? 8 : 16)) : 7)
         }
     }
 

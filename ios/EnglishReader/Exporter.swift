@@ -76,7 +76,7 @@ enum Exporter {
                 lines.append("## " + b.text)
                 if let ja = headingJa(b) { lines.append(ja) }
             case .figure:
-                lines.append(b.isTable ? "［表］" : "［図］")
+                lines.append(b.isEquation ? "［数式］" : (b.isTable ? "［表］" : "［図］"))
                 for p in pairs(of: b) {
                     lines.append(p.en)
                     if let ja = p.ja { lines.append(ja) }
@@ -84,7 +84,7 @@ enum Exporter {
             case .paragraph:
                 for p in pairs(of: b) {
                     lines.append(p.en)
-                    if !b.isReference, let ja = p.ja { lines.append(ja) }
+                    if let ja = p.ja { lines.append(ja) }
                 }
             }
             lines.append("")   // ブロックの区切りは空行
@@ -140,12 +140,14 @@ enum Exporter {
                 if let file = b.figureFile,
                    let img = UIImage(contentsOfFile: folder.appendingPathComponent(file).path) {
                     // ページに収まるよう縮める（横は本文の幅、縦はページの6割まで）
-                    let maxW = contentSize.width, maxH = contentSize.height * 0.6
+                    // 数式は PDF 上の元の大きさ程度に
+                    let maxW = b.isEquation ? min(contentSize.width, CGFloat(max(b.equationWidth ?? 0, 40)) * 1.1) : contentSize.width
+                    let maxH = contentSize.height * 0.6
                     let scale = min(maxW / img.size.width, maxH / img.size.height, 1)
                     let att = NSTextAttachment()
                     att.image = img
                     att.bounds = CGRect(x: 0, y: 0, width: img.size.width * scale, height: img.size.height * scale)
-                    let p = style(before: 10)
+                    let p = style(before: b.isEquation ? 4 : 10)
                     out.append(NSAttributedString(attachment: att))
                     out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: p]))
                     out.addAttribute(.paragraphStyle, value: p,
@@ -158,9 +160,14 @@ enum Exporter {
             case .paragraph:
                 var first = true
                 for p in pairs(of: b) {
-                    add(p.en, font: body, color: b.isReference ? .darkGray : .black,
-                        para: style(before: first ? 10 : 5))
-                    if !b.isReference, let ja = p.ja { add(ja, font: jaFont, color: jaColor, para: style(before: 1)) }
+                    if b.isReference {
+                        // 参考文献：小さめの文字で、1件ずつ。訳はタイトルのみ（題：…）
+                        add(p.en, font: .systemFont(ofSize: 8.5), color: .darkGray, para: style(before: 4))
+                        if let ja = p.ja { add(ja, font: .systemFont(ofSize: 8), color: jaColor, para: style(before: 1)) }
+                        continue
+                    }
+                    add(p.en, font: body, color: .black, para: style(before: first ? 10 : 5))
+                    if let ja = p.ja { add(ja, font: jaFont, color: jaColor, para: style(before: 1)) }
                     first = false
                 }
             }

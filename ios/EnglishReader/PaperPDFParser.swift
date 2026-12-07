@@ -21,6 +21,8 @@ final class PLine {
     var capOf: PFig? = nil
     var capStart = false
     var inFig = false
+    /// 式番号 "(3)" と同じ高さにある行（数式の一部とみなす）
+    var eqRow = false
 
     init(text: String, x0: CGFloat, x1: CGFloat, top: CGFloat, bottom: CGFloat, size: CGFloat, bold: Bool, italic: Bool) {
         self.text = text; self.x0 = x0; self.x1 = x1; self.top = top; self.bottom = bottom
@@ -34,6 +36,10 @@ final class PFig {
     var x0: CGFloat, x1: CGFloat, top: CGFloat, bottom: CGFloat
     var caption: String
     var imageFile: String? = nil
+    /// 数式の切り出し（図表ではない）
+    var isEquation = false
+    /// 数式の表示幅の目安（PDF上のポイント。余白を削ったあとの幅）
+    var displayWidth: CGFloat = 0
     init(isTable: Bool, page: Int, x0: CGFloat, x1: CGFloat, top: CGFloat, bottom: CGFloat, caption: String) {
         self.isTable = isTable; self.page = page; self.x0 = x0; self.x1 = x1
         self.top = top; self.bottom = bottom; self.caption = caption
@@ -104,7 +110,26 @@ enum PaperPDFParser {
             progress("図を切り出し中…")
             renderFigures(doc: doc, figs: figs, dir: figureDir)
         }
-        var (title, blocks) = buildPaperDoc(pages, bodySize: bodySize, repeated: repeated)
+        var (title, blocks, eqFigs) = buildPaperDoc(pages, bodySize: bodySize, repeated: repeated)
+        if !eqFigs.isEmpty {
+            // 数式の領域を画像として切り出す（本文の流れの中、出てきた位置に置く）
+            progress("数式を切り出し中…")
+            let names = eqFigs.map { $0.imageFile }
+            for f in eqFigs { f.imageFile = nil }
+            renderFigures(doc: doc, figs: eqFigs, dir: figureDir, prefix: "eq")
+            var width: [String: Double] = [:]
+            for (k, f) in eqFigs.enumerated() where f.imageFile != nil {
+                if let n = names[k] { width[n] = Double(f.displayWidth) }
+            }
+            // 切り出せなかった数式は残さない
+            blocks = blocks.compactMap { b in
+                guard b.isEquation else { return b }
+                guard let file = b.figureFile, let w = width[file] else { return nil }
+                var nb = b
+                nb.equationWidth = w
+                return nb
+            }
+        }
         blocks = placeFiguresAfterMention(blocks)
         if !blocks.contains(where: { $0.kind == .paragraph }) {
             // 論文の形をしていない PDF：テキストを取り出して整形する
@@ -196,8 +221,14 @@ enum PaperPDFParser {
                 seg.append(r)
             }
             if !seg.isEmpty { segs.append(seg) }
+            var rowLines: [PLine] = []
             for sg in segs {
-                if let ln = segToLine(sg, cluster: c, pageH: pageH) { lines.append(ln) }
+                if let ln = segToLine(sg, cluster: c, pageH: pageH) { lines.append(ln); rowLines.append(ln) }
+            }
+            // 同じ高さの右端に "(3)" だけの行がある = 数式の行。その左にある部分も数式とみなす
+            if rowLines.count >= 2, let last = rowLines.last,
+               last.text.reMatch(#"^\(\s*[A-Z]?\.?\d{1,3}[a-z]?\s*\)$"#) {
+                for ln in rowLines where last.x0 - ln.x1 < pageW * 0.6 { ln.eqRow = true }
             }
         }
         return PPage(lines: lines, w: pageW, h: pageH)
@@ -246,8 +277,25 @@ enum PaperPDFParser {
 
     // MARK: 二段組の並べ替え
 
+    /// 1段組のページか（幅いっぱいの行が、長い行の文字数の6割を超える）
+    static func isSingleColumnPage(_ lines: [PLine], pageW: CGFloat) -> Bool {
+        let mid = pageW / 2
+        var full = 0, total = 0
+        for ln in lines where ln.text.count >= 30 {
+            total += ln.text.count
+            if ln.x0 < mid - 30 && ln.x1 > mid + 30 { full += ln.text.count }
+        }
+        return total > 0 && Double(full) / Double(total) > 0.6
+    }
+
     static func orderLines(_ lines: [PLine], pageW: CGFloat) -> [PLine] {
         let mid = pageW / 2
+        // 1段組のページ：上から順（同じ高さなら左から）。式番号 "(1)" も式と同じ位置で読む。
+        // 幅いっぱいの行と短い行（見出し・段落末・式の一部）は別のまとまりにして、見出しを単独行として判定できるようにする
+        if isSingleColumnPage(lines, pageW: pageW) {
+            for ln in lines { ln.col = ln.x0 < mid - 30 && ln.x1 > mid + 30 ? "full" : "S" }
+            return lines.sorted { a, b in abs(a.top - b.top) < 1.5 ? a.x0 < b.x0 : a.top < b.top }
+        }
         let sorted = lines.sorted { $0.top < $1.top }
         var segs: [[PLine]] = []
         var cur: [PLine] = []
@@ -441,7 +489,7 @@ enum PaperPDFParser {
     }
 
     /// 図の領域をページから画像（JPEG）として切り出して保存する
-    static func renderFigures(doc: PDFDocument, figs: [PFig], dir: URL) {
+    static func renderFigures(doc: PDFDocument, figs: [PFig], dir: URL, prefix: String = "fig") {
         let scale: CGFloat = 2
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for (n, f) in figs.enumerated() {
@@ -465,11 +513,181 @@ enum PaperPDFParser {
                 cg.scaleBy(x: 1, y: -1)
                 page.draw(with: .mediaBox, to: cg)
             }
-            if let data = image.jpegData(compressionQuality: 0.85) {
-                let name = "fig\(n).jpg"
+            // 数式は、まわりの白い余白を削る（図形で描かれた式も入るよう広めに切り出しているため）
+            var final = image
+            if f.isEquation {
+                final = trimWhite(image)
+                f.displayWidth = final.size.width / scale
+            }
+            if let data = final.jpegData(compressionQuality: 0.85) {
+                let name = "\(prefix)\(n).jpg"
                 if (try? data.write(to: dir.appendingPathComponent(name))) != nil { f.imageFile = name }
             }
         }
+    }
+
+    /// 画像のまわりの白い余白を削る（数式用）。少しだけ余白（pad ピクセル）を残す
+    static func trimWhite(_ image: UIImage, pad: Int = 8) -> UIImage {
+        guard let cg = image.cgImage else { return image }
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        let drawn: Bool = px.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        if !drawn { return image }
+        // 白っぽくない画素が入っている範囲を探す（メモリ上は上の行から並んでいる）
+        var x0 = w, x1 = -1, y0 = h, y1 = -1
+        for y in 0..<h {
+            let row = y * w * 4
+            for x in 0..<w {
+                let k = row + x * 4
+                if px[k] < 200 || px[k + 1] < 200 || px[k + 2] < 200 {
+                    if x < x0 { x0 = x }
+                    if x > x1 { x1 = x }
+                    if y < y0 { y0 = y }
+                    if y > y1 { y1 = y }
+                }
+            }
+        }
+        if x1 < 0 { return image }
+        x0 = max(0, x0 - pad); y0 = max(0, y0 - pad)
+        x1 = min(w - 1, x1 + pad); y1 = min(h - 1, y1 + pad)
+        guard let cropped = cg.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)) else { return image }
+        return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+    }
+
+    // MARK: 数式の切り出し範囲
+    //
+    // 数式の行の上下にある「数式以外の行」までを範囲にする（同じ段の幅いっぱい）。
+    // 線や記号を図形として描いている数式も入るように広めに取り、白い余白は画像にするときに削る。
+
+    static func equationBox(_ region: [PLine], _ pg: PPage, pageNo: Int) -> PFig {
+        let mid = pg.w / 2
+        let wide = pg.lines.filter { $0.x1 - $0.x0 > pg.w * 0.2 }
+        let base = wide.isEmpty ? pg.lines : wide
+        let left = base.map(\.x0).min() ?? 0
+        let right = base.map(\.x1).max() ?? pg.w
+        let rx0 = region.map(\.x0).min()!, rx1 = region.map(\.x1).max()!
+        let rTop = region.map(\.top).min()!, rBottom = region.map(\.bottom).max()!
+        var x0: CGFloat, x1: CGFloat
+        if isSingleColumnPage(pg.lines, pageW: pg.w) || (rx0 < mid - 10 && rx1 > mid + 10) { x0 = left; x1 = right }
+        else if (rx0 + rx1) / 2 < mid { x0 = left; x1 = mid - 4 }
+        else { x0 = mid + 4; x1 = right }
+        let inRegion = Set(region.map { ObjectIdentifier($0) })
+        var top = rTop - 150, bottom = rBottom + 150
+        for l in pg.lines {
+            if inRegion.contains(ObjectIdentifier(l)) || l.x1 < x0 || l.x0 > x1 { continue }
+            // 数式の一部（分数の上下・添字・式番号など）は境界にしない
+            if l.eqRow || looksLikeEquation(l) || isFragment(l.text) { continue }
+            let cy = (l.top + l.bottom) / 2
+            if cy < rTop { top = max(top, l.bottom + 2) }              // 上の行
+            else if cy > rBottom { bottom = min(bottom, l.top - 1) }   // 下の行
+        }
+        if top >= rBottom { top = rTop - 2 }
+        if bottom <= rTop { bottom = rBottom + 2 }
+        let f = PFig(isTable: false, page: pageNo, x0: x0 - 4, x1: x1 + 4, top: top, bottom: bottom, caption: "")
+        f.isEquation = true
+        return f
+    }
+
+    // MARK: 参考文献：1件ずつに分け、タイトルを取り出す
+    //
+    // 番号つき（"1." "[1]"）なら番号が 1, 2, 3… と続くところで区切る。
+    // 番号なし（著者-年形式）なら、ぶら下げインデント（2行目以降が字下げ）で区切る。
+
+    static let refJunk = #"(?i)creativecommons|Creative Commons|licensee MDPI|This article is an open access"#
+
+    struct RefLine {
+        var text: String
+        var x0: CGFloat
+        var key: String      // ページ:段（段ごとに左端が違うため）
+    }
+
+    static func refNum(_ t: String) -> Int? {
+        if let m = t.reGroups(#"^\[(\d{1,3})\]"#) { return Int(m[1]) }
+        if let m = t.reGroups(#"^(\d{1,3})\.\s+\S"#) { return Int(m[1]) }
+        return nil
+    }
+
+    static func splitRefEntries(_ lines: [RefLine]) -> [String] {
+        if lines.isEmpty { return [] }
+        let nums = lines.map { refNum($0.text) }
+        let numbered = nums.compactMap { $0 }.count >= 3 && nums.contains(1)
+        var left: [String: CGFloat] = [:]
+        for l in lines { left[l.key] = min(left[l.key] ?? .infinity, l.x0) }
+        let hanging = lines.contains { $0.x0 - (left[$0.key] ?? $0.x0) > 4 }
+        var entries: [String] = []
+        var cur: String? = nil
+        var expect: Int? = nil
+        for (k, l) in lines.enumerated() {
+            var start: Bool
+            if numbered {
+                start = nums[k] != nil && (expect == nil || nums[k] == expect)
+                if start, let n = nums[k] { expect = n + 1 }
+            } else if hanging {
+                start = l.x0 - (left[l.key] ?? l.x0) < 2.5
+            } else {
+                start = (cur ?? ".").reMatch(#"[.)]$"#)
+                    && l.text.reMatch(#"^[A-Z][\p{L}'’\-]+,?\s+(?:[A-Z]\.|[A-Z][a-z])"#)
+            }
+            if start || cur == nil {
+                if let c = cur { entries.append(c) }
+                cur = l.text
+            } else {
+                cur = dehyphenateJoin(cur!, l.text)
+            }
+        }
+        if let c = cur { entries.append(c) }
+        return entries.map { $0.reReplace(#"\s+"#, " ").trimmed }.filter { !$0.isEmpty }
+    }
+
+    /// タイトルの終わり（". " の後に大文字・数字が続く位置。"U.S." などの略語では切らない）
+    static func refTitleUntilEnd(_ input: String) -> String {
+        // 本の "Title; Springer: Dordrecht, …" は ";" の前まで
+        var rest = input
+        if let r = regex(#";\s(?=[A-Z][^;]{2,60}:\s)"#).firstMatch(in: rest, range: rest.nsRange) {
+            rest = (rest as NSString).substring(to: r.range.location)
+        }
+        // 1文字の大文字＋ピリオド（"U.S." "J." など）は略語なので区切らない
+        var t = rest
+        if let m = rest.reGroups(#"^(.{8,}?(?<![\s.][A-Z])[^\s.][.?!])(?=\s+[A-Z0-9(\[]|\s*$)"#) { t = m[1] }
+        return t.reReplace(#"(?i)\s*\(accessed[^)]*\)"#, "").reReplace(#"<[^>]*>?"#, "")
+            .reReplace(#"[.,;]$"#, "").trimmed
+    }
+
+    static func extractRefTitle(_ entry: String) -> String {
+        let t = entry.reReplace(#"^\[\d{1,3}\]\s*"#, "").reReplace(#"^\d{1,3}\.\s+"#, "")
+        // "Title," のように引用符で囲まれている形式（IEEE など）
+        if let q = t.reGroups(#"[“"]([^”"]{10,})[”"]"#) {
+            return q[1].reReplace(#"[,.]\s*$"#, "").trimmed
+        }
+        // 著者名の並び（"Avtar, R., Yunus, A.P.," "Werninghaus, R.; Buckreuss, S." "& Sawada, H."）を読み飛ばす
+        let auth = #"^(?:(?:and\s+|&\s*)?\p{Lu}[\p{L}'’\-]+(?:\s\p{Lu}[\p{L}'’\-]+)*,\s(?:\p{Lu}\.\s?-?)+(?:,\s*|;\s*|\s+and\s+|\s*&\s*)?)+(?:et al\.,?\s*)?"#
+        if let a = t.reGroups(auth), a[0].count >= 4 {
+            var rest = String(t.dropFirst(a[0].count)).trimmed
+            rest = rest.reReplace(#"^\(?\d{4}[a-z]?\)?[.,:]?\s*"#, "")   // 著者のすぐ後の年
+            if rest.count >= 8 {
+                let title = refTitleUntilEnd(rest)
+                // 著者名の読み飛ばしに失敗した（著者名や年で終わる）ときは、下の「年の後ろ」で探し直す
+                if !title.reMatch(#"\b(?:19|20)\d{2}[a-z]?$"#) && !title.reMatch(#"^\p{Lu}\p{L}+,?\s(?:\p{Lu}\.)"#) {
+                    return title
+                }
+            }
+        }
+        // 年の後ろにタイトルがある形式
+        if let y = t.reGroups(#"^(.{3,300}?)\(?(?:19|20)\d{2}[a-z]?\)?[.,]\s+(.+)$"#),
+           !y[1].reMatch(#"\.\s+[A-Z][a-z]+\s+[a-z]+\s+[a-z]+"#) {
+            return refTitleUntilEnd(y[2])
+        }
+        // 見つからなければ、". " で区切った中で一番長い部分
+        let parts = regex(#"(?<=[^A-Z\s][.?!])\s+(?=[A-Z])"#).splitString(t)
+            .filter { $0.split(separator: " ").count >= 4 }
+        guard let longest = parts.max(by: { $0.count < $1.count }) else { return "" }
+        return longest.reReplace(#"[.,]$"#, "").trimmed
     }
 
     // MARK: 行の分類（数式・断片・見出し）
@@ -532,10 +750,10 @@ enum PaperPDFParser {
     // MARK: 本文の組み立て
 
     private enum OutItem {
-        case heading(String), para(String), eq([String]), figure(PFig)
+        case heading(String), para(String), eq([String], PFig), figure(PFig), ref(String)
     }
 
-    static func buildPaperDoc(_ pages: [PPage], bodySize: CGFloat, repeated: Set<String>) -> (String?, [Block]) {
+    static func buildPaperDoc(_ pages: [PPage], bodySize: CGFloat, repeated: Set<String>) -> (String?, [Block], [PFig]) {
         // タイトル：1ページ目の上半分で、大きい文字のうち文字数が最も多いサイズ
         var titleLines: [PLine] = []
         var preTitle = Set<ObjectIdentifier>()
@@ -568,7 +786,17 @@ enum PaperPDFParser {
         }
 
         var inRefs = false
-        for pg in pages {
+        // 参考文献：行をためておき、1件ずつの塊に分けてから出力する
+        var refLines: [RefLine] = []
+        func pushRef(_ ln: PLine, _ pageIdx: Int) {
+            if ln.text.reMatch(refJunk) { return }
+            refLines.append(RefLine(text: ln.text, x0: ln.x0, key: "\(pageIdx):\(ln.col)"))
+        }
+        func flushRefs() {
+            for r in splitRefEntries(refLines) { out.append(.ref(r)) }
+            refLines = []
+        }
+        for (pageIdx, pg) in pages.enumerated() {
             let ordered = orderLines(pg.lines, pageW: pg.w)
             for blk in groupBlocks(ordered) {
                 for ln in blk where ln.capStart { if let f = ln.capOf { pendingFigs.append(f) } }
@@ -586,10 +814,29 @@ enum PaperPDFParser {
                 if lines.isEmpty { continue }
                 if lines[0].text.reMatch(captionRe) && lines[0].size <= bodySize + 0.5 { continue }
 
+                // 参考文献の中：見出し（Appendix など）が来るまで、すべて参考文献の行として集める（小さい文字も）
+                if inRefs {
+                    for ln in lines {
+                        if inRefs && looksLikeHeading(ln, bodySize: bodySize) && ln.size >= bodySize - 0.3 && refNum(ln.text) == nil {
+                            flushRefs(); flushPara()
+                            inRefs = ln.text.trimmed.reMatch(refsHead)
+                            out.append(.heading(cleanInline(ln.text)))
+                        } else if inRefs {
+                            pushRef(ln, pageIdx)
+                        } else {
+                            paraLines.append(ln.text)
+                        }
+                    }
+                    continue
+                }
+
                 let blockLeft = lines.map(\.x0).min()!
                 let blockRight = lines.map(\.x1).max()!
                 let blockW = max(1, blockRight - blockLeft)
-                let labels = lines.map { looksLikeEquation($0) ? "eq" : (isFragment($0.text) ? "frag" : "text") }
+                let labels = lines.map { ln -> String in
+                    if looksLikeEquation(ln) || (ln.eqRow && ln.text.reAll("[a-z]{3,}").count <= 6) { return "eq" }
+                    return isFragment(ln.text) ? "frag" : "text"
+                }
 
                 var prevLn: PLine? = nil
                 var i = 0
@@ -599,7 +846,15 @@ enum PaperPDFParser {
                         while j < lines.count && labels[j] != "text" { j += 1 }
                         var nums: [String] = []
                         for k in i..<j { for n in extractEqNums(lines[k].text) where !nums.contains(n) { nums.append(n) } }
-                        if !nums.isEmpty && !inRefs { flushPara(); out.append(.eq(nums)); prevLn = nil }
+                        // 数式らしさ：数式行を含む／式番号がある／2行以上／数式記号を含む
+                        let region = Array(lines[i..<j])
+                        let mathy = !nums.isEmpty || j - i >= 2 || labels[i..<j].contains("eq")
+                            || region.contains { $0.text.contains { mathChars.contains($0) } }
+                        if mathy && !inRefs {
+                            flushPara()
+                            out.append(.eq(nums, equationBox(region, pg, pageNo: pageIdx)))
+                            prevLn = nil
+                        }
                         i = j
                         continue
                     }
@@ -611,6 +866,8 @@ enum PaperPDFParser {
                         inRefs = t.trimmed.reMatch(refsHead)
                         out.append(.heading(cleanInline(t)))
                         prevLn = nil
+                        // 同じまとまりに続く行は参考文献として集める
+                        if inRefs { while i < lines.count { pushRef(lines[i], pageIdx); i += 1 } }
                         continue
                     }
                     if ln.size < bodySize - 1.2 { continue }     // 脚注など小さい文字
@@ -633,16 +890,32 @@ enum PaperPDFParser {
                 // ブロックの終わりでは段落を切らない（段・ページをまたぐ文をつなぐため）
             }
         }
+        flushRefs()
         flushPara()
 
-        // 断片だけの段落を除く（数式は表示しない）
+        // 同じページの、上下に近い数式の断片は1つの画像にまとめる
+        var merged: [OutItem] = []
+        for item in out {
+            if case .eq(let nums, let box) = item, let last = merged.last, case .eq(let lnums, let lb) = last,
+               lb.page == box.page && box.top - lb.bottom < 30 && lb.top - box.bottom < 30
+                && box.x0 < lb.x1 && box.x1 > lb.x0 {
+                lb.x0 = min(lb.x0, box.x0); lb.x1 = max(lb.x1, box.x1)
+                lb.top = min(lb.top, box.top); lb.bottom = max(lb.bottom, box.bottom)
+                merged[merged.count - 1] = .eq(lnums + nums.filter { !lnums.contains($0) }, lb)
+                continue
+            }
+            merged.append(item)
+        }
+
+        // 断片だけの段落を除く。数式は画像のブロックにする（訳さない・読み上げない）
         var blocks: [Block] = []
         let title = titleLines.isEmpty ? nil : titleLines.map(\.text).joined(separator: " ")
         if let title {
             blocks.append(Block(id: 0, kind: .title, text: title, sentences: [Sentence(text: title)]))
         }
         var refs = false
-        for item in out {
+        var eqFigs: [PFig] = []
+        for item in merged {
             switch item {
             case .heading(let t):
                 refs = t.trimmed.reMatch(refsHead)
@@ -656,11 +929,23 @@ enum PaperPDFParser {
                 blocks.append(Block(id: 0, kind: .figure, text: f.caption,
                                     sentences: TextProcessing.splitParagraphSentences(f.caption),
                                     figureFile: f.imageFile, isTable: f.isTable))
-            case .eq:
-                continue
+            case .eq(_, let box):
+                box.imageFile = "eq\(eqFigs.count).jpg"     // 切り出しの前に名前を決めておく
+                eqFigs.append(box)
+                var b = Block(id: 0, kind: .figure, text: "", sentences: [], figureFile: box.imageFile)
+                b.equationWidth = 0
+                blocks.append(b)
+            case .ref(let r):
+                // 参考文献：1件を1塊のまま表示し、タイトルだけを訳す（読み上げない）
+                var b = Block(id: 0, kind: .paragraph, text: r, sentences: [Sentence(text: r)])
+                b.isReference = true
+                let title = extractRefTitle(r)
+                b.refTitle = title
+                if title.isEmpty { b.groups = [TransGroup(count: 1, ja: "")] }
+                blocks.append(b)
             }
         }
-        return (title, blocks)
+        return (title, blocks, eqFigs)
     }
 
     // MARK: 図表を「本文で最初に言及された段落の直後」へ移す
@@ -698,7 +983,8 @@ enum PaperPDFParser {
     }
 
     static func placeFiguresAfterMention(_ items: [Block]) -> [Block] {
-        let rest = items.filter { $0.kind != .figure }
+        // 数式は本文の流れの中に置いたままにする（移動するのは図表だけ）
+        let rest = items.filter { $0.kind != .figure || $0.isEquation }
         var firstMention: [String: Int] = [:]      // ラベル → 最初に言及した段落（rest 内の位置）
         for (k, it) in rest.enumerated() where it.kind == .paragraph && !it.isReference {
             for lb in mentionedLabels(it.text) where firstMention[lb] == nil { firstMention[lb] = k }
@@ -707,7 +993,7 @@ enum PaperPDFParser {
         var anchored: [(anchor: Int, block: Block)] = []
         var lastRest = -1
         for it in items {
-            if it.kind == .figure {
+            if it.kind == .figure && !it.isEquation {
                 var anchor = lastRest
                 if let l = figLabel(it.text), let k = firstMention[labelKey(l)] { anchor = k }
                 anchored.append((anchor, it))
