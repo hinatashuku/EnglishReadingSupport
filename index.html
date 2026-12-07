@@ -183,6 +183,9 @@
   .par.title { padding-top: 8px; }
   .par.figure, .rows.figure { padding: 18px 4px; }
   .fig-img { margin: 0 0 10px; text-align: center; }
+  .fig-img.eq-img { margin: 0; }
+  .fig-img.eq-img img { border: none; border-radius: 0; max-height: 9em; }
+  .par.figure.eq, .rows.figure.eq { padding: 6px 4px; }
   .fig-img img {
     max-width: 100%; height: auto; border-radius: 6px;
     background: #fff; border: 1px solid var(--border);
@@ -1205,7 +1208,7 @@ function buildPaperDoc(pages) {
   const pendingFigs = [];
 
   let inRefs = false;    // References セクション内かどうか
-  for (const pg of pages) {
+  pages.forEach((pg, pageIdx) => {
     const ordered = orderPaperLines(pg.lines, pg.w);
     for (const blk of groupPaperBlocks(ordered)) {
       // 図表のキャプション：その位置で図を「出番待ち」にして、段落の切れ目で差し込む
@@ -1245,9 +1248,22 @@ function buildPaperDoc(pages) {
           for (let k = i; k < j; k++)
             for (const n of extractEqNumsP(lines[k].text))
               if (!nums.includes(n)) nums.push(n);
-          if (nums.length && !inRefs) {
+          // 数式らしさ：数式行を含む／式番号がある／2行以上／数式記号を含む
+          const region = lines.slice(i, j);
+          const mathy = nums.length || j - i >= 2 || labels.slice(i, j).includes('eq')
+            || region.some(l => [...l.text].some(ch => MATH_CHARS_P.has(ch)));
+          if (mathy && !inRefs) {
             flushPara();
-            out.push(['eq', nums]);
+            // 数式の領域（前後の本文行に重ならない範囲）を画像として切り出す
+            let top = Math.min(...region.map(l => l.top)) - 4;
+            let bottom = Math.max(...region.map(l => l.bottom)) + 4;
+            if (i > 0) top = Math.max(top, lines[i - 1].bottom + 1);
+            if (j < lines.length) bottom = Math.min(bottom, lines[j].top - 1);
+            out.push(['eq', nums, {
+              type: 'figure', kind: 'equation', caption: '', img: null, page: pageIdx + 1,
+              x0: Math.min(...region.map(l => l.x0)) - 6, x1: Math.max(...region.map(l => l.x1)) + 6,
+              top, bottom
+            }]);
             prevLn = null;
           }
           i = j;
@@ -1285,13 +1301,13 @@ function buildPaperDoc(pages) {
       }
       // ブロック終端では段落を切らない（カラム/ページまたぎの文を結合するため）
     }
-  }
+  });
   flushPara();
   while (pendingFigs.length) out.push(['figure', pendingFigs.shift()]);
 
   // 連続する数式領域を1つにまとめ、断片だけの段落を除去する
   const merged = [];
-  for (const [kind, val] of out) {
+  for (const [kind, val, box] of out) {
     if (kind === 'para' && isFragmentP(val)) {
       if (merged.length && merged[merged.length - 1][0] === 'eq') {
         for (const n of extractEqNumsP(val))
@@ -1300,11 +1316,16 @@ function buildPaperDoc(pages) {
       continue;
     }
     if (kind === 'eq') {
-      if (merged.length && merged[merged.length - 1][0] === 'eq') {
-        for (const n of val)
-          if (!merged[merged.length - 1][1].includes(n)) merged[merged.length - 1][1].push(n);
+      const last = merged[merged.length - 1];
+      const lb = last && last[0] === 'eq' ? last[2] : null;
+      // 同じページの、上下に近い数式の断片は1つの画像にまとめる
+      if (lb && lb.page === box.page && box.top - lb.bottom < 30 && lb.top - box.bottom < 30
+          && box.x0 < lb.x1 && box.x1 > lb.x0) {
+        for (const n of val) if (!last[1].includes(n)) last[1].push(n);
+        lb.x0 = Math.min(lb.x0, box.x0); lb.x1 = Math.max(lb.x1, box.x1);
+        lb.top = Math.min(lb.top, box.top); lb.bottom = Math.max(lb.bottom, box.bottom);
       } else {
-        merged.push(['eq', val.slice()]);
+        merged.push(['eq', val.slice(), box]);
       }
     } else {
       merged.push([kind, val]);
@@ -1314,10 +1335,11 @@ function buildPaperDoc(pages) {
   // 構造つきの要素列を作る（タイトル・見出し・段落・図。数式は出力しない）
   const items = [];
   if (titleLines.length) items.push({ type: 'title', text: titleLines.map(l => l.text).join(' ') });
-  for (const [kind, val] of merged) {
+  for (const [kind, val, box] of merged) {
     if (kind === 'heading') items.push({ type: 'heading', text: val });
     else if (kind === 'para') items.push({ type: 'para', text: val });
     else if (kind === 'figure') items.push({ type: 'figure', kind: val.kind, caption: val.caption, img: val.img || null });
+    else if (kind === 'eq' && box) items.push(box);   // 数式：画像はこのあと切り出す
   }
   return items;
 }
@@ -1326,7 +1348,8 @@ function buildPaperDoc(pages) {
 function paperItemsToText(items) {
   const parts = [];
   for (const it of items) {
-    if (it.type === 'figure') parts.push('', `［${it.kind === 'table' ? '表' : '図'}］ ${it.caption}`, '');
+    if (it.type === 'figure' && it.kind === 'equation') parts.push('', '［数式］', '');
+    else if (it.type === 'figure') parts.push('', `［${it.kind === 'table' ? '表' : '図'}］ ${it.caption}`, '');
     else if (it.type === 'heading' || it.type === 'title') parts.push('', it.text, '');
     else parts.push(it.text, '');
   }
@@ -1374,7 +1397,19 @@ async function extractPaperText(file, onProgress) {
       await renderFigureImages(doc, figs, (n, total) => { if (onProgress) onProgress(n, total, '図を切り出し中'); });
     } catch (e) { console.warn('図の切り出しに失敗しました', e); }
   }
-  return buildPaperDoc(pages);
+  const items = buildPaperDoc(pages);
+  // 数式の領域を画像として切り出す（本文の流れの中、出てきた位置に置く）
+  const eqs = items.filter(it => it.kind === 'equation');
+  if (eqs.length) {
+    try {
+      await renderFigureImages(doc, eqs, (n, total) => { if (onProgress) onProgress(n, total, '数式を切り出し中'); });
+    } catch (e) { console.warn('数式の切り出しに失敗しました', e); }
+  }
+  // 切り出せなかった数式と、切り出し用の座標は残さない
+  return items.filter(it => it.kind !== 'equation' || it.img).map(it => {
+    if (it.kind !== 'equation') return it;
+    return { type: 'figure', kind: 'equation', caption: '', img: it.img, w: Math.round(it.x1 - it.x0) };
+  });
 }
 
 /* ================= ファイル読み込み ================= */
@@ -1492,6 +1527,8 @@ function buildDoc(enText, jaText, items) {
       if (it.type === 'title') return mk(it.text, { heading: true, title: true });
       if (it.type === 'heading') return mk(it.text, { heading: true });
       // 図：キャプションは訳すが読み上げない
+      // 数式：画像だけ置く（訳さない・読み上げない）
+      if (it.type === 'figure' && it.kind === 'equation') return mk('', { figure: it, noRead: true, groups: [] });
       if (it.type === 'figure') return mk(it.caption || '', { figure: it, noRead: true });
       return mk(it.text);
     });
@@ -1737,17 +1774,20 @@ function buildEnSents(container, par, from, to) {
 function buildParEl(par, pi) {
   const vertical = layout === 'vertical';
   const wrap = el('div', (vertical ? 'par' : 'rows') + (par.heading ? ' heading' : '')
-    + (par.title ? ' title' : '') + (par.figure ? ' figure' : ''));
+    + (par.title ? ' title' : '') + (par.figure ? ' figure' : '')
+    + (par.figure && par.figure.kind === 'equation' ? ' eq' : ''));
   wrap.dataset.p = pi;
   wrap.dataset.c = parChap[pi];
   // 図・表：切り出した画像を置き、その下にキャプションの対訳を並べる
   if (par.figure) {
-    const box = el('div', 'fig-img');
+    const box = el('div', 'fig-img' + (par.figure.kind === 'equation' ? ' eq-img' : ''));
     if (par.figure.img) {
       const img = el('img');
       img.src = par.figure.img;
       img.alt = par.figure.caption || '';
       img.loading = 'lazy';
+      // 数式は PDF 上の大きさの約1.4倍で表示（引き伸ばしすぎない）
+      if (par.figure.kind === 'equation' && par.figure.w) img.style.width = Math.round(par.figure.w * 1.4) + 'px';
       box.appendChild(img);
     } else {
       box.innerHTML = '<span class="muted">（図の画像は保存容量の都合で復元できませんでした。PDFを読み込み直すと表示されます）</span>';
