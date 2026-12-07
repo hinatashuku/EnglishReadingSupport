@@ -18,9 +18,11 @@ enum AppSettings {
     static let defaultFontSize = 18.0
 
     /// 英語の声の一覧。品質の高い順（プレミアム → 拡張 → 標準）
+    /// おもちゃのような声（Bells, Bad News など）と、機械的な Eloquence の声（Eddy, Flo など）は除く
     static func englishVoices() -> [AVSpeechSynthesisVoice] {
         AVSpeechSynthesisVoice.speechVoices()
             .filter { $0.language.hasPrefix("en") }
+            .filter { !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.identifier.lowercased().contains("eloquence") }
             .sorted {
                 if $0.quality.rawValue != $1.quality.rawValue { return $0.quality.rawValue > $1.quality.rawValue }
                 if ($0.language == "en-US") != ($1.language == "en-US") { return $0.language == "en-US" }
@@ -33,6 +35,11 @@ enum AppSettings {
             return v
         }
         return englishVoices().first ?? AVSpeechSynthesisVoice(language: "en-US")
+    }
+
+    /// 「拡張」以上の自然な声が入っているか
+    static var hasNaturalVoice: Bool {
+        englishVoices().contains { $0.quality == .premium || $0.quality == .enhanced }
     }
 
     static func qualityLabel(_ v: AVSpeechSynthesisVoice) -> String {
@@ -67,28 +74,53 @@ struct SettingsView: View {
     @AppStorage(AppSettings.highlightKey) private var highlight = "yellow"
     @AppStorage(AppSettings.showJaKey) private var showJa = true
     @AppStorage(AppSettings.autoScrollKey) private var autoScroll = true
+    @AppStorage(AppSettings.translationQualityKey) private var translationHighQuality = false
 
     private let voices = AppSettings.englishVoices()
+    @State private var sampler = AVSpeechSynthesizer()
+
+    /// 声の見本を読む
+    private func preview(_ v: AVSpeechSynthesisVoice?) {
+        sampler.stopSpeaking(at: .immediate)
+        let u = AVSpeechUtterance(string: "This is how I sound when I read the paper aloud for you.")
+        u.voice = v
+        u.rate = Float(rate)
+        sampler.speak(u)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
+                    if !AppSettings.hasNaturalVoice {
+                        Label("いま入っている英語の声は「標準」だけです。下の手順で「拡張」か「プレミアム」の声を入れると、ずっと自然になります。", systemImage: "exclamationmark.circle")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
                     Picker("声", selection: $voiceID) {
                         Text("おまかせ（いちばん高品質な声）").tag("")
                         ForEach(voices, id: \.identifier) { v in
                             Text("\(v.name)（\(v.language)・\(AppSettings.qualityLabel(v))）").tag(v.identifier)
                         }
                     }
+                    .pickerStyle(.navigationLink)
                     VStack(alignment: .leading) {
                         Text("速さ \(String(format: "%.2f", rate / 0.5))倍")
                         Slider(value: $rate, in: 0.3...0.62, step: 0.01)
                     }
-                    Button("この設定で試しに読む") { speech.settingsChanged() }
+                    Button("この声を試しに聞く") { preview(AppSettings.selectedVoice()) }
                 } header: {
                     Text("読み上げ")
                 } footer: {
-                    Text("より自然な声は、設定アプリ →［アクセシビリティ］→［読み上げコンテンツ］→［声］→［英語］から「拡張」や「プレミアム」の声をダウンロードすると選べるようになります。")
+                    Text("自然な声の入れ方：設定アプリ →［アクセシビリティ］→［読み上げコンテンツ］→［声］→［英語］→ 好きな声（おすすめは Ava・Zoe・Evan・Nathan など）を開き、「プレミアム」または「拡張」の ⬇︎ をタップ。ダウンロード後にこのアプリを開き直すと、上の一覧に出てきます。")
+                }
+                if #available(iOS 26.4, *) {
+                    Section {
+                        Toggle("翻訳の質を優先する（遅くなります）", isOn: $translationHighQuality)
+                    } header: {
+                        Text("翻訳")
+                    } footer: {
+                        Text("オフ（おすすめ）は速さ優先です。オンにすると、まだ訳していない部分をより丁寧な（そのぶん時間のかかる）方法で訳します。")
+                    }
                 }
                 Section("表示") {
                     Toggle("日本語訳を表示", isOn: $showJa)
@@ -104,7 +136,10 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完了") { dismiss() } }
             }
-            .onChange(of: voiceID) { _, _ in speech.settingsChanged() }
+            .onChange(of: voiceID) { _, _ in
+                if speech.isPlaying { speech.settingsChanged() } else { preview(AppSettings.selectedVoice()) }
+            }
+            .onDisappear { sampler.stopSpeaking(at: .immediate) }
         }
     }
 }

@@ -149,13 +149,13 @@ final class ReaderModel: ObservableObject {
         startTranslation()
     }
 
-    /// 段落を訳すための入力。長い段落は文の切れ目で 1500 文字程度ずつに分ける
+    /// 段落を訳すための入力。長い段落は文の切れ目で 800 文字程度ずつに分ける（長い文を一度に訳すほど遅くなるため）
     private func chunks(of block: Block) -> [[Sentence]] {
         var out: [[Sentence]] = []
         var cur: [Sentence] = []
         var len = 0
         for s in block.sentences {
-            if !cur.isEmpty && len + s.text.count > 1500 { out.append(cur); cur = []; len = 0 }
+            if !cur.isEmpty && len + s.text.count > 800 { out.append(cur); cur = []; len = 0 }
             cur.append(s); len += s.text.count + 1
         }
         if !cur.isEmpty { out.append(cur) }

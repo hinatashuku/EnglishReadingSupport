@@ -43,6 +43,7 @@ struct ReaderView: View {
     @AppStorage(AppSettings.highlightKey) private var highlight = "yellow"
     @AppStorage(AppSettings.showJaKey) private var showJa = true
     @AppStorage(AppSettings.autoScrollKey) private var autoScroll = true
+    @AppStorage(AppSettings.translationQualityKey) private var translationHighQuality = false
 
     @State private var userScrolledAt = Date.distantPast
     @State private var showSettings = false
@@ -61,7 +62,7 @@ struct ReaderView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(model.rows) { row in
+                    ForEach(model.visibleRows) { row in
                         RowView(row: row,
                                 block: model.doc.blocks[row.block],
                                 activeIndex: row.speechRange.contains(speech.current) ? speech.current : nil,
@@ -82,15 +83,26 @@ struct ReaderView: View {
             }
             .onChange(of: speech.current) { _, new in
                 model.readingPosition = new
-                guard autoScroll, Date().timeIntervalSince(userScrolledAt) > 4,
-                      let id = model.rowID(forSpeech: new) else { return }
+                // 読み上げが次の章に進んだら、自動でページ（章）を送る
+                var chapterChanged = false
+                if model.currentChapter >= 0 {
+                    let c = model.chapter(ofSpeech: new)
+                    if c != model.currentChapter { model.currentChapter = c; chapterChanged = true }
+                }
+                guard let id = model.rowID(forSpeech: new) else { return }
+                if chapterChanged {
+                    // 新しい章の行が並ぶのを待ってから移動する
+                    DispatchQueue.main.async { proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: 0.3)) }
+                    return
+                }
+                guard autoScroll, Date().timeIntervalSince(userScrolledAt) > 4 else { return }
                 withAnimation(.easeInOut(duration: 0.4)) {
                     proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: 0.3))
                 }
             }
             .onChange(of: jumpRow) { _, id in
                 guard let id else { return }
-                proxy.scrollTo(id, anchor: .top)
+                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
                 jumpRow = nil
             }
             .onAppear {
@@ -100,6 +112,7 @@ struct ReaderView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top) { if model.chapters.count >= 2 { chapterBar } }
         .safeAreaInset(edge: .bottom) { playerBar }
         .navigationTitle(model.doc.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -126,6 +139,7 @@ struct ReaderView: View {
         .translationTask(model.translationConfig) { session in
             await model.translate(using: session)
         }
+        .onChange(of: translationHighQuality) { _, _ in model.translationSettingChanged() }
         .onAppear {
             speech.load(texts: model.speechTexts, start: model.doc.lastSentence, title: model.doc.title)
             model.readingPosition = model.doc.lastSentence
@@ -162,6 +176,55 @@ struct ReaderView: View {
             exporting = false
             if let url { exportURL = url } else { exportFailed = true }
         }
+    }
+
+    // MARK: 上の章送りバー（Web版と同じ：1章ずつ表示し、前後の章へ送る）
+
+    private var chapterBar: some View {
+        HStack(spacing: 10) {
+            Button { setChapter((model.currentChapter >= 0 ? model.currentChapter : model.chapter(ofSpeech: speech.current)) - 1) } label: {
+                Image(systemName: "chevron.left")
+            }
+            .disabled(model.currentChapter == 0)
+            Menu {
+                Button("全文を表示（スクロール）") { setChapter(-1) }
+                ForEach(Array(model.chapters.enumerated()), id: \.offset) { i, c in
+                    Button(c.title) { setChapter(i) }
+                }
+            } label: {
+                VStack(spacing: 1) {
+                    Text(model.currentChapter >= 0 && model.chapters.indices.contains(model.currentChapter)
+                         ? model.chapters[model.currentChapter].title : "全文を表示")
+                        .font(.subheadline.weight(.medium)).lineLimit(1)
+                    Text(model.currentChapter >= 0 ? "\(model.currentChapter + 1) / \(model.chapters.count) 章" : "全 \(model.chapters.count) 章")
+                        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                }
+                .frame(maxWidth: .infinity)
+            }
+            Button { setChapter((model.currentChapter >= 0 ? model.currentChapter : model.chapter(ofSpeech: speech.current)) + 1) } label: {
+                Image(systemName: "chevron.right")
+            }
+            .disabled(model.currentChapter == model.chapters.count - 1)
+        }
+        .font(.title3)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    /// 章を切り替える（-1 = 全文表示）。手動で章を送ったら、その章の先頭の文へ移る
+    private func setChapter(_ c: Int) {
+        guard model.chapters.count >= 2 else { return }
+        let target = c == -1 ? -1 : min(max(0, c), model.chapters.count - 1)
+        guard target != model.currentChapter else { return }
+        model.currentChapter = target
+        if target == -1 {
+            jumpRow = model.rowID(forSpeech: speech.current)
+            return
+        }
+        let start = model.chapters[target].startSpeech
+        speech.move(to: start)
+        jumpRow = model.visibleRows.first?.id
     }
 
     // MARK: 下の再生バー
@@ -202,6 +265,9 @@ struct ReaderView: View {
                 ForEach(Array(model.outline.enumerated()), id: \.offset) { _, item in
                     Button {
                         showOutline = false
+                        if model.currentChapter >= 0, let row = model.rows.first(where: { $0.id == item.rowID }) {
+                            model.currentChapter = model.chapter(ofBlock: row.block)
+                        }
                         speech.move(to: item.speechIndex)
                         jumpRow = item.rowID
                     } label: {
