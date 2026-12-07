@@ -24,13 +24,13 @@
 
 ```
 cd ~/Documents
-git clone -b claude/project-thread-32mtuc https://github.com/hinatashuku/englishreadingsupport.git
+git clone -b claude/project-thread-4knv6q https://github.com/hinatashuku/englishreadingsupport.git
 ```
 
 あとでコードが更新されたときは、次のコマンドで最新にできます（ZIP のダウンロードは不要です）。
 
 ```
-cd ~/Documents/englishreadingsupport && git pull
+cd ~/Documents/englishreadingsupport && git fetch && git checkout claude/project-thread-4knv6q && git pull
 ```
 
 ## 3. Xcode でプロジェクトを開く
@@ -64,6 +64,7 @@ Finder で `書類 → englishreadingsupport → ios → EnglishReader.xcodeproj
 
 - 右上の ＋ から PDF・URL・テキストを読み込みます。ファイルアプリや Safari の共有メニューから「英文リーダー」で開くこともできます。
 - 初めて翻訳するとき「英語と日本語の翻訳データをダウンロードしますか？」と出るので、ダウンロードしてください（以後はオフラインでも訳せます）。
+- 読んでいる画面の右上の共有ボタン（□↑）から、対訳を **PDF** または **テキスト** で書き出せます。「"ファイル"に保存」やAirDrop、印刷を選べます。
 - 文をタップすると、そこから読み上げます。右上の「目次」で見出しへ移動、「Aa」で声・速さ・文字サイズ・ハイライト色を変えられます。
 - **声をもっと自然に**：iPhone の **設定 → アクセシビリティ → 読み上げコンテンツ → 声 → 英語** で、
   「拡張」や「プレミアム」と付いた声（例：Ava（プレミアム））をダウンロードすると、アプリの声の一覧に出てきます。

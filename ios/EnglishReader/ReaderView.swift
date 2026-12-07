@@ -49,6 +49,9 @@ struct ReaderView: View {
     @State private var showOutline = false
     @State private var jumpRow: Int? = nil
     @State private var zoomFile: String? = nil
+    @State private var exportURL: URL? = nil
+    @State private var exporting = false
+    @State private var exportFailed = false
 
     init(doc: ReaderDocument) {
         _model = StateObject(wrappedValue: ReaderModel(doc: doc))
@@ -102,6 +105,7 @@ struct ReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                exportMenu
                 Button { showOutline = true } label: { Image(systemName: "list.bullet") }
                 Button { showSettings = true } label: { Image(systemName: "textformat.size") }
             }
@@ -113,6 +117,11 @@ struct ReaderView: View {
                 ZoomImageView(image: img)
             }
         }
+        // 書き出したファイルを共有シートで渡す（ファイルに保存・AirDrop・印刷など）
+        .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } })) {
+            if let url = exportURL { ShareSheet(items: [url]) }
+        }
+        .alert("書き出せませんでした", isPresented: $exportFailed) { Button("OK") {} }
         // Apple の翻訳（端末内・無料）。translationConfig が設定されると動き出す
         .translationTask(model.translationConfig) { session in
             await model.translate(using: session)
@@ -125,6 +134,33 @@ struct ReaderView: View {
         .onDisappear {
             model.saveProgress(speech.current)
             speech.stop()
+        }
+    }
+
+    // MARK: 書き出し
+
+    private var exportMenu: some View {
+        Menu {
+            Button { export(pdf: true) } label: { Label("対訳PDFを書き出す", systemImage: "doc.richtext") }
+            Button { export(pdf: false) } label: { Label("テキストで書き出す", systemImage: "doc.plaintext") }
+            if model.translationStatus != nil {
+                Text("まだ訳していない部分は英文のみになります")
+            }
+        } label: {
+            if exporting { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
+        }
+        .disabled(exporting)
+    }
+
+    private func export(pdf: Bool) {
+        exporting = true
+        // 「作成中」の表示を先に出してから、ファイルを作る
+        Task { @MainActor in
+            await Task.yield()
+            let url = pdf ? Exporter.pdf(doc: model.doc, folder: model.folder)
+                          : Exporter.text(doc: model.doc)
+            exporting = false
+            if let url { exportURL = url } else { exportFailed = true }
         }
     }
 
@@ -300,4 +336,13 @@ struct ZoomImageView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { dismiss() } } }
         }
     }
+}
+
+/// iOS 標準の共有シート（UIKit の画面を SwiftUI で使うための包み）
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
