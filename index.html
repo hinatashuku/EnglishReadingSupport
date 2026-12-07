@@ -172,6 +172,10 @@
     white-space: pre-line;
   }
   .par.active-par { background: color-mix(in srgb, var(--active-bg) 25%, transparent); }
+  .ja-line:empty, .ja-cell:empty { display: none; }
+  .par.ref { padding: 8px 4px; }
+  .par.ref .en-line, .rows.ref .en-cell { font-size: calc(var(--read-size) * 0.85); line-height: 1.55; }
+  .par.ref .ja-line, .rows.ref .ja-cell { font-size: calc(var(--read-size) * 0.82); }
   .par.heading { border-bottom: none; padding-top: 28px; padding-bottom: 6px; }
   .par.heading .en-line, .rows.heading .en-cell {
     font-family: inherit; font-weight: 700; font-size: calc(var(--read-size) * 1.18);
@@ -183,6 +187,9 @@
   .par.title { padding-top: 8px; }
   .par.figure, .rows.figure { padding: 18px 4px; }
   .fig-img { margin: 0 0 10px; text-align: center; }
+  .fig-img.eq-img { margin: 0; }
+  .fig-img.eq-img img { border: none; border-radius: 0; max-height: 9em; }
+  .par.figure.eq, .rows.figure.eq { padding: 6px 4px; }
   .fig-img img {
     max-width: 100%; height: auto; border-radius: 6px;
     background: #fff; border: 1px solid var(--border);
@@ -243,6 +250,29 @@
     border: 1px dashed var(--border); border-radius: 8px;
     color: var(--muted); font-size: 12px; letter-spacing: .05em;
   }
+  /* ---------- PDF保存（印刷）用のレイアウト ---------- */
+  @page { size: A4; margin: 15mm 14mm 16mm; }
+  @media print {
+    :root {
+      --bg: #fff; --panel: #fff; --text: #111; --muted: #555; --border: #d6d6d2;
+      --read-size: 10.5pt;
+    }
+    body { padding-bottom: 0; line-height: 1.6; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    #setup, #player, #warnBanner, #adBar, #noTTS, #transStatus { display: none !important; }
+    #reader { display: block !important; }
+    #doc { max-width: none !important; margin: 0 !important; padding: 0 !important; }
+    /* 読み上げ中のハイライトは印刷しない */
+    .sent, .sent.active, .sent.hl { background: none !important; box-shadow: none !important; }
+    .active-par { background: none !important; }
+    /* 英文と訳のペア・図・数式がページの境目で切れないようにする */
+    .pair, .row, .fig-img, .par.figure, .rows.figure { break-inside: avoid; page-break-inside: avoid; }
+    .par.heading, .rows.heading { break-after: avoid; page-break-after: avoid; }
+    .par.heading:not(.title) { padding-top: 14pt; }
+    .par { padding: 8pt 0; }
+    .pair { margin-bottom: 6pt; }
+    .fig-img img { max-height: 200mm; border: none; }
+    .par.figure, .rows.figure { padding: 8pt 0; }
+  }
 </style>
 </head>
 <body>
@@ -260,15 +290,18 @@
   </div>
   <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;段落と改行はそのまま表示されます。PDFからコピーして改行が崩れたテキストは、自動で整えます。"></textarea>
 
+  <!-- 訳文を自分で貼り付けるモードは、使う人がいないため一旦非表示（機能は残してある。style を外せば復活） -->
+  <div id="modeWrap" style="display:none">
   <label class="head">日本語訳の用意のしかた</label>
   <div class="mode-row">
     <label><input type="radio" name="mode" value="auto" checked> 自動翻訳する（ネット接続が必要）</label>
     <label><input type="radio" name="mode" value="manual"> 自分で訳文を貼り付ける（DeepL・ChatGPT訳など）</label>
   </div>
-  <p class="hint">段落ごとにまとめて翻訳してから一文ずつに割り当てるので、短く区切って読めて、訳も文脈に沿った自然なものになります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
+  </div>
+  <p class="hint" style="margin-top:22px">段落ごとにまとめて翻訳してから一文ずつに割り当てるので、短く区切って読めて、訳も文脈に沿った自然なものになります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
 
   <div id="engineWrap">
-    <label class="head">翻訳エンジン（自動翻訳のとき）</label>
+    <label class="head">翻訳エンジン</label>
     <div class="mode-row">
       <label><input type="radio" name="engine" value="google" checked> Google翻訳（無料・設定不要・非公式なので止まる可能性あり）</label>
       <label><input type="radio" name="engine" value="deepl"> DeepL（自分のAPIキーを使う・新規登録の無料枠は1回限り100万文字）</label>
@@ -330,6 +363,7 @@
       <button id="layoutBtn" class="icon-btn wide" title="縦一列 ⇔ 左右対訳の切り替え">⇄ 左右表示</button>
       <button id="fontMinus" class="icon-btn" title="文字を小さく" style="font-size:12px">A−</button>
       <button id="fontPlus" class="icon-btn" title="文字を大きく">A＋</button>
+      <button id="exportPdfBtn" class="icon-btn wide" title="対訳全体をPDFとして保存（印刷画面で「PDFに保存」を選ぶ）">PDF保存</button>
       <select id="hlSel" title="読み上げ中の文のハイライト色">
         <option value="yellow">色：黄</option>
         <option value="green">色：緑</option>
@@ -825,7 +859,7 @@ function extractPaperPageLines(page, tc, pageW, pageH, boldCache) {
         const name = ((f && f.name) || '').replace(/^[A-Z]{6}\+/, '');
         // "Times-Bold" "AdvGulliv-B" "Arial,BoldItalic" "NimbusSan-BoldIta" など
         style.bold = /bold|black|heavy|semibold|demi|[-,](B|Bd|BI|BIt|SB|Sb|Hv)$/i.test(name) || !!(f && f.bold);
-        style.italic = /italic|oblique|[-,](I|It|BI|BIt|Ita)$/i.test(name) || !!(f && f.italic);
+        style.italic = /italic|oblique|[-,](I|It|BI|BIt|Ita|Ital|BoldItal)$/i.test(name) || !!(f && f.italic);
       } catch (e) { /* フォント名が取れない場合は標準扱い */ }
       boldCache.set(it.fontName, style);
     }
@@ -867,9 +901,14 @@ function extractPaperPageLines(page, tc, pageW, pageH, boldCache) {
       prevR = r;
     }
     if (seg.length) segs.push(seg);
+    const rowLines = [];
     for (const sg of segs) {
       const ln = segToLine(sg, c, pageH);
-      if (ln) lines.push(ln);
+      if (ln) { lines.push(ln); rowLines.push(ln); }
+    }
+    const lastLn = rowLines[rowLines.length - 1];
+    if (rowLines.length >= 2 && /^\(\s*[A-Z]?\.?\d{1,3}[a-z]?\s*\)$/.test(lastLn.text)) {
+      for (const ln of rowLines) if (lastLn.x0 - ln.x1 < pageW * 0.6) ln.eqRow = true;
     }
   }
   return lines;
@@ -924,8 +963,25 @@ function segToLine(seg, cluster, pageH) {
 
 /* ---- 二段組の並べ替え（全幅行を区切りに、左カラム→右カラム） ---- */
 
+function isSingleColumnPage(lines, pageW) {
+  const mid = pageW / 2;
+  let full = 0, total = 0;
+  for (const ln of lines) {
+    if (ln.text.length < 30) continue;
+    total += ln.text.length;
+    if (ln.x0 < mid - 30 && ln.x1 > mid + 30) full += ln.text.length;
+  }
+  return total > 0 && full / total > 0.6;
+}
+
 function orderPaperLines(lines, pageW) {
   const mid = pageW / 2;
+  // 1段組のページ：上から順（同じ高さなら左から）。式番号 "(1)" などを式と同じ位置で読む
+  if (isSingleColumnPage(lines, pageW)) {
+    // 幅いっぱいの行と短い行（見出し・段落末・式の一部）は別ブロックにして、見出しを単独行として判定できるようにする
+    lines.forEach(ln => { ln.col = ln.x0 < mid - 30 && ln.x1 > mid + 30 ? 'full' : 'S'; });
+    return lines.slice().sort((a, b) => (Math.abs(a.top - b.top) < 1.5 ? a.x0 - b.x0 : a.top - b.top));
+  }
   const sorted = lines.slice().sort((a, b) => a.top - b.top);
   const segs = [];
   let cur = [];
@@ -1128,6 +1184,31 @@ function detectPaperFigures(pg, bodySize, repeated, pageNo) {
   return figs;
 }
 
+// 画像のまわりの白い余白を削る（数式用）。表示幅の目安 f.w（PDF上のpt）も更新する
+function trimWhite(cv, f, scale) {
+  const ctx = cv.getContext('2d');
+  const { data, width, height } = ctx.getImageData(0, 0, cv.width, cv.height);
+  let x0 = width, x1 = -1, y0 = height, y1 = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const k = (y * width + x) * 4;
+      if (data[k] < 200 || data[k + 1] < 200 || data[k + 2] < 200) {
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+    }
+  }
+  if (x1 < 0) return cv;
+  const pad = 8;
+  x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
+  x1 = Math.min(width - 1, x1 + pad); y1 = Math.min(height - 1, y1 + pad);
+  const out = document.createElement('canvas');
+  out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
+  out.getContext('2d').drawImage(cv, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+  f.w = out.width / scale;
+  return out;
+}
+
 // 図の領域をページから画像として切り出す（JPEG の data URL）
 async function renderFigureImages(doc, figs, onProgress) {
   const SCALE = 2;
@@ -1151,10 +1232,106 @@ async function renderFigureImages(doc, figs, onProgress) {
       const out = document.createElement('canvas');
       out.width = Math.round(sw); out.height = Math.round(sh);
       out.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
-      f.img = out.toDataURL('image/jpeg', 0.88);
+      f.img = (f.kind === 'equation' ? trimWhite(out, f, SCALE) : out).toDataURL('image/jpeg', 0.88);
     }
     page.cleanup();
   }
+}
+
+/* ---- 参考文献：1件ずつに分け、タイトルを取り出す ----
+ * 番号つき（"1." "[1]"）なら番号が 1, 2, 3… と続くところで区切る。
+ * 番号なし（著者-年形式）なら、ぶら下げインデント（2行目以降が字下げ）で区切る。 */
+const RE_REF_JUNK = /creativecommons|Creative Commons|licensee MDPI|This article is an open access/i;
+function refNumOf(t) {
+  const m = t.match(/^\[(\d{1,3})\]/) || t.match(/^(\d{1,3})\.\s+\S/);
+  return m ? +m[1] : null;
+}
+function splitRefEntries(lines) {
+  if (!lines.length) return [];
+  const nums = lines.map(l => refNumOf(l.text));
+  const numbered = nums.filter(n => n != null).length >= 3 && nums.includes(1);
+  const left = new Map();
+  lines.forEach(l => left.set(l.key, Math.min(left.has(l.key) ? left.get(l.key) : Infinity, l.x0)));
+  const hanging = lines.some(l => l.x0 - left.get(l.key) > 4);
+  const entries = [];
+  let cur = null, expect = null;
+  lines.forEach((l, k) => {
+    let start;
+    if (numbered) {
+      start = nums[k] != null && (expect == null || nums[k] === expect);
+      if (start) expect = nums[k] + 1;
+    } else if (hanging) {
+      start = l.x0 - left.get(l.key) < 2.5;
+    } else {
+      start = /[.)]$/.test(cur || '.') && /^[A-Z][\p{L}'’\-]+,?\s+(?:[A-Z]\.|[A-Z][a-z])/u.test(l.text);
+    }
+    if (start || cur == null) { if (cur) entries.push(cur); cur = l.text; }
+    else cur = dehyphenateJoinP(cur, l.text);
+  });
+  if (cur) entries.push(cur);
+  return entries.map(e => e.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+// タイトルの終わり（". " の後に大文字・数字が続く位置。"U.S." などの略語では切らない）
+function refTitleUntilEnd(rest) {
+  // 本の "Title; Springer: Dordrecht, …" は ";" の前まで
+  rest = rest.split(/;\s(?=[A-Z][^;]{2,60}:\s)/)[0];
+  // 1文字の大文字＋ピリオド（"U.S." "J." など）は略語なので区切らない
+  const m = rest.match(/^(.{8,}?(?<![\s.][A-Z])[^\s.][.?!])(?=\s+[A-Z0-9(\[]|\s*$)/);
+  return (m ? m[1] : rest).replace(/\s*\(accessed[^)]*\)/i, '').replace(/<[^>]*>?/g, '').replace(/[.,;]$/, '').trim();
+}
+function extractRefTitle(entry) {
+  let t = entry.replace(/^\[\d{1,3}\]\s*/, '').replace(/^\d{1,3}\.\s+/, '');
+  // "Title," のように引用符で囲まれている形式（IEEE など）
+  const q = t.match(/[“"]([^”"]{10,})[”"]/);
+  if (q) return q[1].replace(/[,.]\s*$/, '').trim();
+  // 著者名の並び（"Avtar, R., Yunus, A.P.," "Werninghaus, R.; Buckreuss, S." "& Sawada, H."）を読み飛ばす
+  const AUTH = /^(?:(?:and\s+|&\s*)?[\p{Lu}][\p{L}'’\-]+(?:\s[\p{Lu}][\p{L}'’\-]+)*,\s(?:\p{Lu}\.\s?-?)+(?:,\s*|;\s*|\s+and\s+|\s*&\s*)?)+(?:et al\.,?\s*)?/u;
+  const a = t.match(AUTH);
+  if (a && a[0].length >= 4) {
+    let rest = t.slice(a[0].length).trim();
+    rest = rest.replace(/^\(?\d{4}[a-z]?\)?[.,:]?\s*/, '');    // 著者のすぐ後の年
+    if (rest.length >= 8) {
+      const title = refTitleUntilEnd(rest);
+      // 著者名の読み飛ばしに失敗した（取り出した部分が著者名や年で終わる）ときは、下の「年の後ろ」で探し直す
+      if (!/\b(?:19|20)\d{2}[a-z]?$/.test(title) && !/^[\p{Lu}][\p{L}]+,?\s(?:\p{Lu}\.)/u.test(title)) return title;
+    }
+  }
+  // 年の後ろにタイトルがある形式（著者名の形が想定外の場合）
+  const y = t.match(/^(.{3,300}?)\(?(?:19|20)\d{2}[a-z]?\)?[.,]\s+(.+)$/);
+  if (y && !/\.\s+[A-Z][a-z]+\s+[a-z]+\s+[a-z]+/.test(y[1])) return refTitleUntilEnd(y[2]);
+  // 見つからなければ、". " で区切った中で一番長い部分
+  const parts = t.split(/(?<=[^A-Z\s][.?!])\s+(?=[A-Z])/).filter(x => x.split(' ').length >= 4);
+  if (!parts.length) return '';
+  return parts.sort((x, y2) => y2.length - x.length)[0].replace(/[.,]$/, '').trim();
+}
+
+/* ---- 数式の切り出し範囲 ----
+ * 数式の行の上下にある「数式以外の行」までを範囲にする（同じ段の幅いっぱい）。
+ * 線や記号を図形として描いている数式も入るように広めに取り、白い余白は画像にするときに削る。 */
+function equationBox(region, pg, pageNo) {
+  const mid = pg.w / 2;
+  const wide = pg.lines.filter(l => (l.x1 - l.x0) > pg.w * 0.2);
+  const left = Math.min(...(wide.length ? wide : pg.lines).map(l => l.x0));
+  const right = Math.max(...(wide.length ? wide : pg.lines).map(l => l.x1));
+  const rx0 = Math.min(...region.map(l => l.x0)), rx1 = Math.max(...region.map(l => l.x1));
+  const rTop = Math.min(...region.map(l => l.top)), rBottom = Math.max(...region.map(l => l.bottom));
+  let x0, x1;
+  if (isSingleColumnPage(pg.lines, pg.w) || (rx0 < mid - 10 && rx1 > mid + 10)) { x0 = left; x1 = right; }
+  else if ((rx0 + rx1) / 2 < mid) { x0 = left; x1 = mid - 4; }
+  else { x0 = mid + 4; x1 = right; }
+  const inRegion = new Set(region);
+  let top = rTop - 150, bottom = rBottom + 150;
+  for (const l of pg.lines) {
+    if (inRegion.has(l) || l.x1 < x0 || l.x0 > x1) continue;
+    // 数式の一部（分数の上下・添字・式番号など）は境界にしない
+    if (l.eqRow || looksLikeEquationP(l) || isFragmentP(l.text)) continue;
+    const cy = (l.top + l.bottom) / 2;
+    if (cy < rTop) top = Math.max(top, l.bottom + 2);            // 上の行（行間が狭く少し重なる場合も）
+    else if (cy > rBottom) bottom = Math.min(bottom, l.top - 1);   // 下の行
+  }
+  if (top >= rBottom) top = rTop - 2;
+  if (bottom <= rTop) bottom = rBottom + 2;
+  return { type: 'figure', kind: 'equation', caption: '', img: null, page: pageNo, x0: x0 - 4, x1: x1 + 4, top, bottom };
 }
 
 /* ---- 本文の組み立て ---- */
@@ -1202,7 +1379,17 @@ function buildPaperDoc(pages) {
   const pendingFigs = [];
 
   let inRefs = false;    // References セクション内かどうか
-  for (const pg of pages) {
+  // 参考文献：行をためておき、1件ずつの塊に分けてから出力する
+  let refLines = [];
+  const pushRef = (ln, pageIdx) => {
+    if (RE_REF_JUNK.test(ln.text)) return;
+    refLines.push({ text: ln.text, x0: ln.x0, key: pageIdx + ':' + ln.col });
+  };
+  const flushRefs = () => {
+    for (const r of splitRefEntries(refLines)) out.push(['ref', r]);
+    refLines = [];
+  };
+  pages.forEach((pg, pageIdx) => {
     const ordered = orderPaperLines(pg.lines, pg.w);
     for (const blk of groupPaperBlocks(ordered)) {
       // 図表のキャプション：その位置で図を「出番待ち」にして、段落の切れ目で差し込む
@@ -1223,13 +1410,27 @@ function buildPaperDoc(pages) {
       // 図表キャプションブロックは丸ごと除去
       if (RE_CAPTION_P.test(lines[0].text) && lines[0].size <= bodySize + 0.5) continue;
 
+      // 参考文献の中：見出し（Appendix など）が来るまで、すべて参考文献の行として集める
+      if (inRefs) {
+        for (const ln of lines) {
+          if (inRefs && looksLikeHeadingP(ln, bodySize) && ln.size >= bodySize - 0.3 && refNumOf(ln.text) == null) {
+            flushRefs(); flushPara();
+            inRefs = RE_REFS_HEAD.test(ln.text.trim());
+            out.push(['heading', cleanInlineP(ln.text)]);
+          } else if (inRefs) pushRef(ln, pageIdx);
+          else paraLines.push(ln.text);
+        }
+        continue;
+      }
+
       const blockLeft = Math.min(...lines.map(l => l.x0));
       const blockRight = Math.max(...lines.map(l => l.x1));
       const blockW = Math.max(1, blockRight - blockLeft);
 
       // 行を「数式 / 断片 / 本文」に分類
       const labels = lines.map(ln =>
-        looksLikeEquationP(ln) ? 'eq' : (isFragmentP(ln.text) ? 'frag' : 'text'));
+        looksLikeEquationP(ln) || (ln.eqRow && (ln.text.match(/[a-z]{3,}/g) || []).length <= 6)
+          ? 'eq' : (isFragmentP(ln.text) ? 'frag' : 'text'));
 
       let prevLn = null;
       let i = 0;
@@ -1242,9 +1443,14 @@ function buildPaperDoc(pages) {
           for (let k = i; k < j; k++)
             for (const n of extractEqNumsP(lines[k].text))
               if (!nums.includes(n)) nums.push(n);
-          if (nums.length && !inRefs) {
+          // 数式らしさ：数式行を含む／式番号がある／2行以上／数式記号を含む
+          const region = lines.slice(i, j);
+          const mathy = nums.length || j - i >= 2 || labels.slice(i, j).includes('eq')
+            || region.some(l => [...l.text].some(ch => MATH_CHARS_P.has(ch)));
+          if (mathy && !inRefs) {
             flushPara();
-            out.push(['eq', nums]);
+            // 数式の領域（前後の本文行に重ならない範囲）を画像として切り出す
+            out.push(['eq', nums, equationBox(region, pg, pageIdx + 1)]);
             prevLn = null;
           }
           i = j;
@@ -1253,11 +1459,19 @@ function buildPaperDoc(pages) {
         const ln = lines[i];
         i++;
         const t = ln.text;
-        if (looksLikeHeadingP(ln, bodySize)) {
+        // 番号つきの小見出し（"2.1.1. TerraSAR-X/TanDEM-X" のように本文と同じ字体のもの）：
+        // 段落の切れ目にあり、行の途中で終わり、文末記号で終わらない短い行
+        const lastPara = paraLines[paraLines.length - 1];
+        const numberedSub = /^\d{1,2}(?:\.\d{1,2}){1,3}\.?\s+[A-Z]/.test(t) && t.length < 90
+          && !/[.,;:]$/.test(t) && ((ln.x1 - ln.x0) < blockW * 0.75 || (ln.x1 - ln.x0) < pg.w * 0.35)
+          && (!lastPara || /[.!?:]["')\]]?$/.test(lastPara)) && Math.abs(ln.size - bodySize) <= 0.6;
+        if (numberedSub || looksLikeHeadingP(ln, bodySize)) {
           flushPara();
           inRefs = RE_REFS_HEAD.test(t.trim());
           out.push(['heading', cleanInlineP(t)]);
           prevLn = null;
+          // 同じブロックに続く行は参考文献として集める
+          if (inRefs) { for (; i < lines.length; i++) pushRef(lines[i], pageIdx); }
           continue;
         }
         // 本文より明確に小さい文字（脚注・キャプションの続き等）は除去
@@ -1282,13 +1496,14 @@ function buildPaperDoc(pages) {
       }
       // ブロック終端では段落を切らない（カラム/ページまたぎの文を結合するため）
     }
-  }
+  });
+  flushRefs();
   flushPara();
   while (pendingFigs.length) out.push(['figure', pendingFigs.shift()]);
 
   // 連続する数式領域を1つにまとめ、断片だけの段落を除去する
   const merged = [];
-  for (const [kind, val] of out) {
+  for (const [kind, val, box] of out) {
     if (kind === 'para' && isFragmentP(val)) {
       if (merged.length && merged[merged.length - 1][0] === 'eq') {
         for (const n of extractEqNumsP(val))
@@ -1297,11 +1512,16 @@ function buildPaperDoc(pages) {
       continue;
     }
     if (kind === 'eq') {
-      if (merged.length && merged[merged.length - 1][0] === 'eq') {
-        for (const n of val)
-          if (!merged[merged.length - 1][1].includes(n)) merged[merged.length - 1][1].push(n);
+      const last = merged[merged.length - 1];
+      const lb = last && last[0] === 'eq' ? last[2] : null;
+      // 同じページの、上下に近い数式の断片は1つの画像にまとめる
+      if (lb && lb.page === box.page && box.top - lb.bottom < 30 && lb.top - box.bottom < 30
+          && box.x0 < lb.x1 && box.x1 > lb.x0) {
+        for (const n of val) if (!last[1].includes(n)) last[1].push(n);
+        lb.x0 = Math.min(lb.x0, box.x0); lb.x1 = Math.max(lb.x1, box.x1);
+        lb.top = Math.min(lb.top, box.top); lb.bottom = Math.max(lb.bottom, box.bottom);
       } else {
-        merged.push(['eq', val.slice()]);
+        merged.push(['eq', val.slice(), box]);
       }
     } else {
       merged.push([kind, val]);
@@ -1311,10 +1531,12 @@ function buildPaperDoc(pages) {
   // 構造つきの要素列を作る（タイトル・見出し・段落・図。数式は出力しない）
   const items = [];
   if (titleLines.length) items.push({ type: 'title', text: titleLines.map(l => l.text).join(' ') });
-  for (const [kind, val] of merged) {
+  for (const [kind, val, box] of merged) {
     if (kind === 'heading') items.push({ type: 'heading', text: val });
     else if (kind === 'para') items.push({ type: 'para', text: val });
     else if (kind === 'figure') items.push({ type: 'figure', kind: val.kind, caption: val.caption, img: val.img || null });
+    else if (kind === 'eq' && box) items.push(box);   // 数式：画像はこのあと切り出す
+    else if (kind === 'ref') items.push({ type: 'ref', text: val, title: extractRefTitle(val) });
   }
   return items;
 }
@@ -1323,8 +1545,10 @@ function buildPaperDoc(pages) {
 function paperItemsToText(items) {
   const parts = [];
   for (const it of items) {
-    if (it.type === 'figure') parts.push('', `［${it.kind === 'table' ? '表' : '図'}］ ${it.caption}`, '');
+    if (it.type === 'figure' && it.kind === 'equation') parts.push('', '［数式］', '');
+    else if (it.type === 'figure') parts.push('', `［${it.kind === 'table' ? '表' : '図'}］ ${it.caption}`, '');
     else if (it.type === 'heading' || it.type === 'title') parts.push('', it.text, '');
+    else if (it.type === 'ref') parts.push(it.text);
     else parts.push(it.text, '');
   }
   // 連続空行を1つにまとめる
@@ -1371,7 +1595,19 @@ async function extractPaperText(file, onProgress) {
       await renderFigureImages(doc, figs, (n, total) => { if (onProgress) onProgress(n, total, '図を切り出し中'); });
     } catch (e) { console.warn('図の切り出しに失敗しました', e); }
   }
-  return buildPaperDoc(pages);
+  const items = buildPaperDoc(pages);
+  // 数式の領域を画像として切り出す（本文の流れの中、出てきた位置に置く）
+  const eqs = items.filter(it => it.kind === 'equation');
+  if (eqs.length) {
+    try {
+      await renderFigureImages(doc, eqs, (n, total) => { if (onProgress) onProgress(n, total, '数式を切り出し中'); });
+    } catch (e) { console.warn('数式の切り出しに失敗しました', e); }
+  }
+  // 切り出せなかった数式と、切り出し用の座標は残さない
+  return items.filter(it => it.kind !== 'equation' || it.img).map(it => {
+    if (it.kind !== 'equation') return it;
+    return { type: 'figure', kind: 'equation', caption: '', img: it.img, w: Math.round(it.w || (it.x1 - it.x0)) };
+  });
 }
 
 /* ================= ファイル読み込み ================= */
@@ -1489,6 +1725,15 @@ function buildDoc(enText, jaText, items) {
       if (it.type === 'title') return mk(it.text, { heading: true, title: true });
       if (it.type === 'heading') return mk(it.text, { heading: true });
       // 図：キャプションは訳すが読み上げない
+      // 数式：画像だけ置く（訳さない・読み上げない）
+      if (it.type === 'figure' && it.kind === 'equation') return mk('', { figure: it, noRead: true, groups: [] });
+      // 参考文献：1件を1塊のまま表示し、タイトルだけを訳す（読み上げない）
+      if (it.type === 'ref') {
+        const par = mk(it.text, { ref: true, refTitle: it.title || '', noRead: true });
+        par.sents = [{ text: it.text, br: false }];
+        if (!par.refTitle) par.groups = [{ n: 1, ja: '' }];
+        return par;
+      }
       if (it.type === 'figure') return mk(it.caption || '', { figure: it, noRead: true });
       return mk(it.text);
     });
@@ -1658,6 +1903,31 @@ function detectChapters() {
   chapters.forEach((ch, ci) => { ch.startSent = sentChap.indexOf(ci); });
 }
 
+/* ---- PDF保存 ----
+ * ブラウザの印刷機能を使う。印刷画面の「送信先」で「PDFに保存」を選ぶとPDFになる。
+ * 章ごと表示中でも全章を出し、図・数式の画像を読み込み終えてから印刷画面を開く。 */
+async function exportPdf() {
+  const pending = paragraphs.filter(p => !p.noRead && !p.groups && !p.failed).length;
+  if (mode !== 'manual' && pending && !confirm(`まだ翻訳中の段落が ${pending} 個あります。訳が入っていない部分があるまま保存しますか？`)) return;
+  // 全章を表示
+  $$('#doc [data-c]').forEach(elm => { elm.style.display = ''; });
+  // 図・数式の画像（遅延読み込み）をすべて読み込む
+  const imgs = $$('#doc img');
+  imgs.forEach(img => { img.loading = 'eager'; });
+  await Promise.all(imgs.map(img => img.decode().catch(() => {})));
+  // 保存ファイル名の候補になるタイトル（論文タイトル、なければ最初の見出し）
+  const oldTitle = document.title;
+  const t = paragraphs.find(p => p.title) || paragraphs.find(p => p.heading);
+  if (t && t.en) document.title = '対訳_' + t.en.replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60).trim();
+  const restore = () => {
+    document.title = oldTitle;
+    applyChapterVisibility();
+    window.removeEventListener('afterprint', restore);
+  };
+  window.addEventListener('afterprint', restore);
+  window.print();
+}
+
 /* ---- 章送り ---- */
 
 function applyChapterVisibility() {
@@ -1734,17 +2004,20 @@ function buildEnSents(container, par, from, to) {
 function buildParEl(par, pi) {
   const vertical = layout === 'vertical';
   const wrap = el('div', (vertical ? 'par' : 'rows') + (par.heading ? ' heading' : '')
-    + (par.title ? ' title' : '') + (par.figure ? ' figure' : ''));
+    + (par.title ? ' title' : '') + (par.figure ? ' figure' : '') + (par.ref ? ' ref' : '')
+    + (par.figure && par.figure.kind === 'equation' ? ' eq' : ''));
   wrap.dataset.p = pi;
   wrap.dataset.c = parChap[pi];
   // 図・表：切り出した画像を置き、その下にキャプションの対訳を並べる
   if (par.figure) {
-    const box = el('div', 'fig-img');
+    const box = el('div', 'fig-img' + (par.figure.kind === 'equation' ? ' eq-img' : ''));
     if (par.figure.img) {
       const img = el('img');
       img.src = par.figure.img;
       img.alt = par.figure.caption || '';
       img.loading = 'lazy';
+      // 数式は PDF 上の大きさの約1.4倍で表示（引き伸ばしすぎない）
+      if (par.figure.kind === 'equation' && par.figure.w) img.style.width = Math.round(par.figure.w * 1.4) + 'px';
       box.appendChild(img);
     } else {
       box.innerHTML = '<span class="muted">（図の画像は保存容量の都合で復元できませんでした。PDFを読み込み直すと表示されます）</span>';
@@ -1849,6 +2122,19 @@ function alignGroups(sents, segs) {
 }
 
 async function translateParagraph(par, pi) {
+  // 参考文献はタイトルだけを訳す
+  if (par.ref) {
+    if (!par.refTitle) return [{ n: 1, ja: '' }];
+    let ja;
+    if (engine === 'deepl') {
+      const body = await deeplCall({ text: [par.refTitle], target_lang: 'JA' });
+      if (!body.translations) throw new Error('DeepL の応答が不正です');
+      ja = body.translations[0].text;
+    } else {
+      ja = (await translateChunk(par.refTitle)).map(g => g.ja).join('').trim();
+    }
+    return [{ n: 1, ja: '題：' + ja }];
+  }
   if (engine === 'deepl') return translateParagraphDeepL(par, pi);
   // 長い段落は文の切れ目で 1500 文字程度ずつに分けて送る
   const chunks = [];
@@ -2439,6 +2725,7 @@ $('#chapPrev').addEventListener('click', () =>
   setChapter((curChapter >= 0 ? curChapter : chapterOfCur()) - 1));
 $('#chapNext').addEventListener('click', () =>
   setChapter((curChapter >= 0 ? curChapter : chapterOfCur()) + 1));
+$('#exportPdfBtn').addEventListener('click', exportPdf);
 $('#chapSel').addEventListener('change', e => setChapter(parseInt(e.target.value, 10)));
 
 function updateLayoutBtn() {
