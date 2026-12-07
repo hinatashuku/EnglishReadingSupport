@@ -172,6 +172,10 @@
     white-space: pre-line;
   }
   .par.active-par { background: color-mix(in srgb, var(--active-bg) 25%, transparent); }
+  .ja-line:empty, .ja-cell:empty { display: none; }
+  .par.ref { padding: 8px 4px; }
+  .par.ref .en-line, .rows.ref .en-cell { font-size: calc(var(--read-size) * 0.85); line-height: 1.55; }
+  .par.ref .ja-line, .rows.ref .ja-cell { font-size: calc(var(--read-size) * 0.82); }
   .par.heading { border-bottom: none; padding-top: 28px; padding-bottom: 6px; }
   .par.heading .en-line, .rows.heading .en-cell {
     font-family: inherit; font-weight: 700; font-size: calc(var(--read-size) * 1.18);
@@ -1234,6 +1238,73 @@ async function renderFigureImages(doc, figs, onProgress) {
   }
 }
 
+/* ---- 参考文献：1件ずつに分け、タイトルを取り出す ----
+ * 番号つき（"1." "[1]"）なら番号が 1, 2, 3… と続くところで区切る。
+ * 番号なし（著者-年形式）なら、ぶら下げインデント（2行目以降が字下げ）で区切る。 */
+const RE_REF_JUNK = /creativecommons|Creative Commons|licensee MDPI|This article is an open access/i;
+function refNumOf(t) {
+  const m = t.match(/^\[(\d{1,3})\]/) || t.match(/^(\d{1,3})\.\s+\S/);
+  return m ? +m[1] : null;
+}
+function splitRefEntries(lines) {
+  if (!lines.length) return [];
+  const nums = lines.map(l => refNumOf(l.text));
+  const numbered = nums.filter(n => n != null).length >= 3 && nums.includes(1);
+  const left = new Map();
+  lines.forEach(l => left.set(l.key, Math.min(left.has(l.key) ? left.get(l.key) : Infinity, l.x0)));
+  const hanging = lines.some(l => l.x0 - left.get(l.key) > 4);
+  const entries = [];
+  let cur = null, expect = null;
+  lines.forEach((l, k) => {
+    let start;
+    if (numbered) {
+      start = nums[k] != null && (expect == null || nums[k] === expect);
+      if (start) expect = nums[k] + 1;
+    } else if (hanging) {
+      start = l.x0 - left.get(l.key) < 2.5;
+    } else {
+      start = /[.)]$/.test(cur || '.') && /^[A-Z][\p{L}'’\-]+,?\s+(?:[A-Z]\.|[A-Z][a-z])/u.test(l.text);
+    }
+    if (start || cur == null) { if (cur) entries.push(cur); cur = l.text; }
+    else cur = dehyphenateJoinP(cur, l.text);
+  });
+  if (cur) entries.push(cur);
+  return entries.map(e => e.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+// タイトルの終わり（". " の後に大文字・数字が続く位置。"U.S." などの略語では切らない）
+function refTitleUntilEnd(rest) {
+  // 本の "Title; Springer: Dordrecht, …" は ";" の前まで
+  rest = rest.split(/;\s(?=[A-Z][^;]{2,60}:\s)/)[0];
+  // 1文字の大文字＋ピリオド（"U.S." "J." など）は略語なので区切らない
+  const m = rest.match(/^(.{8,}?(?<![\s.][A-Z])[^\s.][.?!])(?=\s+[A-Z0-9(\[]|\s*$)/);
+  return (m ? m[1] : rest).replace(/\s*\(accessed[^)]*\)/i, '').replace(/<[^>]*>?/g, '').replace(/[.,;]$/, '').trim();
+}
+function extractRefTitle(entry) {
+  let t = entry.replace(/^\[\d{1,3}\]\s*/, '').replace(/^\d{1,3}\.\s+/, '');
+  // "Title," のように引用符で囲まれている形式（IEEE など）
+  const q = t.match(/[“"]([^”"]{10,})[”"]/);
+  if (q) return q[1].replace(/[,.]\s*$/, '').trim();
+  // 著者名の並び（"Avtar, R., Yunus, A.P.," "Werninghaus, R.; Buckreuss, S." "& Sawada, H."）を読み飛ばす
+  const AUTH = /^(?:(?:and\s+|&\s*)?[\p{Lu}][\p{L}'’\-]+(?:\s[\p{Lu}][\p{L}'’\-]+)*,\s(?:\p{Lu}\.\s?-?)+(?:,\s*|;\s*|\s+and\s+|\s*&\s*)?)+(?:et al\.,?\s*)?/u;
+  const a = t.match(AUTH);
+  if (a && a[0].length >= 4) {
+    let rest = t.slice(a[0].length).trim();
+    rest = rest.replace(/^\(?\d{4}[a-z]?\)?[.,:]?\s*/, '');    // 著者のすぐ後の年
+    if (rest.length >= 8) {
+      const title = refTitleUntilEnd(rest);
+      // 著者名の読み飛ばしに失敗した（取り出した部分が著者名や年で終わる）ときは、下の「年の後ろ」で探し直す
+      if (!/\b(?:19|20)\d{2}[a-z]?$/.test(title) && !/^[\p{Lu}][\p{L}]+,?\s(?:\p{Lu}\.)/u.test(title)) return title;
+    }
+  }
+  // 年の後ろにタイトルがある形式（著者名の形が想定外の場合）
+  const y = t.match(/^(.{3,300}?)\(?(?:19|20)\d{2}[a-z]?\)?[.,]\s+(.+)$/);
+  if (y && !/\.\s+[A-Z][a-z]+\s+[a-z]+\s+[a-z]+/.test(y[1])) return refTitleUntilEnd(y[2]);
+  // 見つからなければ、". " で区切った中で一番長い部分
+  const parts = t.split(/(?<=[^A-Z\s][.?!])\s+(?=[A-Z])/).filter(x => x.split(' ').length >= 4);
+  if (!parts.length) return '';
+  return parts.sort((x, y2) => y2.length - x.length)[0].replace(/[.,]$/, '').trim();
+}
+
 /* ---- 数式の切り出し範囲 ----
  * 数式の行の上下にある「数式以外の行」までを範囲にする（同じ段の幅いっぱい）。
  * 線や記号を図形として描いている数式も入るように広めに取り、白い余白は画像にするときに削る。 */
@@ -1308,6 +1379,16 @@ function buildPaperDoc(pages) {
   const pendingFigs = [];
 
   let inRefs = false;    // References セクション内かどうか
+  // 参考文献：行をためておき、1件ずつの塊に分けてから出力する
+  let refLines = [];
+  const pushRef = (ln, pageIdx) => {
+    if (RE_REF_JUNK.test(ln.text)) return;
+    refLines.push({ text: ln.text, x0: ln.x0, key: pageIdx + ':' + ln.col });
+  };
+  const flushRefs = () => {
+    for (const r of splitRefEntries(refLines)) out.push(['ref', r]);
+    refLines = [];
+  };
   pages.forEach((pg, pageIdx) => {
     const ordered = orderPaperLines(pg.lines, pg.w);
     for (const blk of groupPaperBlocks(ordered)) {
@@ -1328,6 +1409,19 @@ function buildPaperDoc(pages) {
       if (!lines.length) continue;
       // 図表キャプションブロックは丸ごと除去
       if (RE_CAPTION_P.test(lines[0].text) && lines[0].size <= bodySize + 0.5) continue;
+
+      // 参考文献の中：見出し（Appendix など）が来るまで、すべて参考文献の行として集める
+      if (inRefs) {
+        for (const ln of lines) {
+          if (inRefs && looksLikeHeadingP(ln, bodySize) && ln.size >= bodySize - 0.3 && refNumOf(ln.text) == null) {
+            flushRefs(); flushPara();
+            inRefs = RE_REFS_HEAD.test(ln.text.trim());
+            out.push(['heading', cleanInlineP(ln.text)]);
+          } else if (inRefs) pushRef(ln, pageIdx);
+          else paraLines.push(ln.text);
+        }
+        continue;
+      }
 
       const blockLeft = Math.min(...lines.map(l => l.x0));
       const blockRight = Math.max(...lines.map(l => l.x1));
@@ -1370,6 +1464,8 @@ function buildPaperDoc(pages) {
           inRefs = RE_REFS_HEAD.test(t.trim());
           out.push(['heading', cleanInlineP(t)]);
           prevLn = null;
+          // 同じブロックに続く行は参考文献として集める
+          if (inRefs) { for (; i < lines.length; i++) pushRef(lines[i], pageIdx); }
           continue;
         }
         // 本文より明確に小さい文字（脚注・キャプションの続き等）は除去
@@ -1395,6 +1491,7 @@ function buildPaperDoc(pages) {
       // ブロック終端では段落を切らない（カラム/ページまたぎの文を結合するため）
     }
   });
+  flushRefs();
   flushPara();
   while (pendingFigs.length) out.push(['figure', pendingFigs.shift()]);
 
@@ -1433,6 +1530,7 @@ function buildPaperDoc(pages) {
     else if (kind === 'para') items.push({ type: 'para', text: val });
     else if (kind === 'figure') items.push({ type: 'figure', kind: val.kind, caption: val.caption, img: val.img || null });
     else if (kind === 'eq' && box) items.push(box);   // 数式：画像はこのあと切り出す
+    else if (kind === 'ref') items.push({ type: 'ref', text: val, title: extractRefTitle(val) });
   }
   return items;
 }
@@ -1444,6 +1542,7 @@ function paperItemsToText(items) {
     if (it.type === 'figure' && it.kind === 'equation') parts.push('', '［数式］', '');
     else if (it.type === 'figure') parts.push('', `［${it.kind === 'table' ? '表' : '図'}］ ${it.caption}`, '');
     else if (it.type === 'heading' || it.type === 'title') parts.push('', it.text, '');
+    else if (it.type === 'ref') parts.push(it.text);
     else parts.push(it.text, '');
   }
   // 連続空行を1つにまとめる
@@ -1622,6 +1721,13 @@ function buildDoc(enText, jaText, items) {
       // 図：キャプションは訳すが読み上げない
       // 数式：画像だけ置く（訳さない・読み上げない）
       if (it.type === 'figure' && it.kind === 'equation') return mk('', { figure: it, noRead: true, groups: [] });
+      // 参考文献：1件を1塊のまま表示し、タイトルだけを訳す（読み上げない）
+      if (it.type === 'ref') {
+        const par = mk(it.text, { ref: true, refTitle: it.title || '', noRead: true });
+        par.sents = [{ text: it.text, br: false }];
+        if (!par.refTitle) par.groups = [{ n: 1, ja: '' }];
+        return par;
+      }
       if (it.type === 'figure') return mk(it.caption || '', { figure: it, noRead: true });
       return mk(it.text);
     });
@@ -1892,7 +1998,7 @@ function buildEnSents(container, par, from, to) {
 function buildParEl(par, pi) {
   const vertical = layout === 'vertical';
   const wrap = el('div', (vertical ? 'par' : 'rows') + (par.heading ? ' heading' : '')
-    + (par.title ? ' title' : '') + (par.figure ? ' figure' : '')
+    + (par.title ? ' title' : '') + (par.figure ? ' figure' : '') + (par.ref ? ' ref' : '')
     + (par.figure && par.figure.kind === 'equation' ? ' eq' : ''));
   wrap.dataset.p = pi;
   wrap.dataset.c = parChap[pi];
@@ -2010,6 +2116,19 @@ function alignGroups(sents, segs) {
 }
 
 async function translateParagraph(par, pi) {
+  // 参考文献はタイトルだけを訳す
+  if (par.ref) {
+    if (!par.refTitle) return [{ n: 1, ja: '' }];
+    let ja;
+    if (engine === 'deepl') {
+      const body = await deeplCall({ text: [par.refTitle], target_lang: 'JA' });
+      if (!body.translations) throw new Error('DeepL の応答が不正です');
+      ja = body.translations[0].text;
+    } else {
+      ja = (await translateChunk(par.refTitle)).map(g => g.ja).join('').trim();
+    }
+    return [{ n: 1, ja: '題：' + ja }];
+  }
   if (engine === 'deepl') return translateParagraphDeepL(par, pi);
   // 長い段落は文の切れ目で 1500 文字程度ずつに分けて送る
   const chunks = [];
