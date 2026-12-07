@@ -897,9 +897,14 @@ function extractPaperPageLines(page, tc, pageW, pageH, boldCache) {
       prevR = r;
     }
     if (seg.length) segs.push(seg);
+    const rowLines = [];
     for (const sg of segs) {
       const ln = segToLine(sg, c, pageH);
-      if (ln) lines.push(ln);
+      if (ln) { lines.push(ln); rowLines.push(ln); }
+    }
+    const lastLn = rowLines[rowLines.length - 1];
+    if (rowLines.length >= 2 && /^\(\s*[A-Z]?\.?\d{1,3}[a-z]?\s*\)$/.test(lastLn.text)) {
+      for (const ln of rowLines) if (lastLn.x0 - ln.x1 < pageW * 0.6) ln.eqRow = true;
     }
   }
   return lines;
@@ -954,8 +959,25 @@ function segToLine(seg, cluster, pageH) {
 
 /* ---- 二段組の並べ替え（全幅行を区切りに、左カラム→右カラム） ---- */
 
+function isSingleColumnPage(lines, pageW) {
+  const mid = pageW / 2;
+  let full = 0, total = 0;
+  for (const ln of lines) {
+    if (ln.text.length < 30) continue;
+    total += ln.text.length;
+    if (ln.x0 < mid - 30 && ln.x1 > mid + 30) full += ln.text.length;
+  }
+  return total > 0 && full / total > 0.6;
+}
+
 function orderPaperLines(lines, pageW) {
   const mid = pageW / 2;
+  // 1段組のページ：上から順（同じ高さなら左から）。式番号 "(1)" などを式と同じ位置で読む
+  if (isSingleColumnPage(lines, pageW)) {
+    // 幅いっぱいの行と短い行（見出し・段落末・式の一部）は別ブロックにして、見出しを単独行として判定できるようにする
+    lines.forEach(ln => { ln.col = ln.x0 < mid - 30 && ln.x1 > mid + 30 ? 'full' : 'S'; });
+    return lines.slice().sort((a, b) => (Math.abs(a.top - b.top) < 1.5 ? a.x0 - b.x0 : a.top - b.top));
+  }
   const sorted = lines.slice().sort((a, b) => a.top - b.top);
   const segs = [];
   let cur = [];
@@ -1158,6 +1180,31 @@ function detectPaperFigures(pg, bodySize, repeated, pageNo) {
   return figs;
 }
 
+// 画像のまわりの白い余白を削る（数式用）。表示幅の目安 f.w（PDF上のpt）も更新する
+function trimWhite(cv, f, scale) {
+  const ctx = cv.getContext('2d');
+  const { data, width, height } = ctx.getImageData(0, 0, cv.width, cv.height);
+  let x0 = width, x1 = -1, y0 = height, y1 = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const k = (y * width + x) * 4;
+      if (data[k] < 200 || data[k + 1] < 200 || data[k + 2] < 200) {
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+    }
+  }
+  if (x1 < 0) return cv;
+  const pad = 8;
+  x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
+  x1 = Math.min(width - 1, x1 + pad); y1 = Math.min(height - 1, y1 + pad);
+  const out = document.createElement('canvas');
+  out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
+  out.getContext('2d').drawImage(cv, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+  f.w = out.width / scale;
+  return out;
+}
+
 // 図の領域をページから画像として切り出す（JPEG の data URL）
 async function renderFigureImages(doc, figs, onProgress) {
   const SCALE = 2;
@@ -1181,10 +1228,39 @@ async function renderFigureImages(doc, figs, onProgress) {
       const out = document.createElement('canvas');
       out.width = Math.round(sw); out.height = Math.round(sh);
       out.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
-      f.img = out.toDataURL('image/jpeg', 0.88);
+      f.img = (f.kind === 'equation' ? trimWhite(out, f, SCALE) : out).toDataURL('image/jpeg', 0.88);
     }
     page.cleanup();
   }
+}
+
+/* ---- 数式の切り出し範囲 ----
+ * 数式の行の上下にある「数式以外の行」までを範囲にする（同じ段の幅いっぱい）。
+ * 線や記号を図形として描いている数式も入るように広めに取り、白い余白は画像にするときに削る。 */
+function equationBox(region, pg, pageNo) {
+  const mid = pg.w / 2;
+  const wide = pg.lines.filter(l => (l.x1 - l.x0) > pg.w * 0.2);
+  const left = Math.min(...(wide.length ? wide : pg.lines).map(l => l.x0));
+  const right = Math.max(...(wide.length ? wide : pg.lines).map(l => l.x1));
+  const rx0 = Math.min(...region.map(l => l.x0)), rx1 = Math.max(...region.map(l => l.x1));
+  const rTop = Math.min(...region.map(l => l.top)), rBottom = Math.max(...region.map(l => l.bottom));
+  let x0, x1;
+  if (isSingleColumnPage(pg.lines, pg.w) || (rx0 < mid - 10 && rx1 > mid + 10)) { x0 = left; x1 = right; }
+  else if ((rx0 + rx1) / 2 < mid) { x0 = left; x1 = mid - 4; }
+  else { x0 = mid + 4; x1 = right; }
+  const inRegion = new Set(region);
+  let top = rTop - 150, bottom = rBottom + 150;
+  for (const l of pg.lines) {
+    if (inRegion.has(l) || l.x1 < x0 || l.x0 > x1) continue;
+    // 数式の一部（分数の上下・添字・式番号など）は境界にしない
+    if (l.eqRow || looksLikeEquationP(l) || isFragmentP(l.text)) continue;
+    const cy = (l.top + l.bottom) / 2;
+    if (cy < rTop) top = Math.max(top, l.bottom + 2);            // 上の行（行間が狭く少し重なる場合も）
+    else if (cy > rBottom) bottom = Math.min(bottom, l.top - 1);   // 下の行
+  }
+  if (top >= rBottom) top = rTop - 2;
+  if (bottom <= rTop) bottom = rBottom + 2;
+  return { type: 'figure', kind: 'equation', caption: '', img: null, page: pageNo, x0: x0 - 4, x1: x1 + 4, top, bottom };
 }
 
 /* ---- 本文の組み立て ---- */
@@ -1259,7 +1335,8 @@ function buildPaperDoc(pages) {
 
       // 行を「数式 / 断片 / 本文」に分類
       const labels = lines.map(ln =>
-        looksLikeEquationP(ln) ? 'eq' : (isFragmentP(ln.text) ? 'frag' : 'text'));
+        looksLikeEquationP(ln) || (ln.eqRow && (ln.text.match(/[a-z]{3,}/g) || []).length <= 6)
+          ? 'eq' : (isFragmentP(ln.text) ? 'frag' : 'text'));
 
       let prevLn = null;
       let i = 0;
@@ -1279,15 +1356,7 @@ function buildPaperDoc(pages) {
           if (mathy && !inRefs) {
             flushPara();
             // 数式の領域（前後の本文行に重ならない範囲）を画像として切り出す
-            let top = Math.min(...region.map(l => l.top)) - 4;
-            let bottom = Math.max(...region.map(l => l.bottom)) + 4;
-            if (i > 0) top = Math.max(top, lines[i - 1].bottom + 1);
-            if (j < lines.length) bottom = Math.min(bottom, lines[j].top - 1);
-            out.push(['eq', nums, {
-              type: 'figure', kind: 'equation', caption: '', img: null, page: pageIdx + 1,
-              x0: Math.min(...region.map(l => l.x0)) - 6, x1: Math.max(...region.map(l => l.x1)) + 6,
-              top, bottom
-            }]);
+            out.push(['eq', nums, equationBox(region, pg, pageIdx + 1)]);
             prevLn = null;
           }
           i = j;
@@ -1432,7 +1501,7 @@ async function extractPaperText(file, onProgress) {
   // 切り出せなかった数式と、切り出し用の座標は残さない
   return items.filter(it => it.kind !== 'equation' || it.img).map(it => {
     if (it.kind !== 'equation') return it;
-    return { type: 'figure', kind: 'equation', caption: '', img: it.img, w: Math.round(it.x1 - it.x0) };
+    return { type: 'figure', kind: 'equation', caption: '', img: it.img, w: Math.round(it.w || (it.x1 - it.x0)) };
   });
 }
 
