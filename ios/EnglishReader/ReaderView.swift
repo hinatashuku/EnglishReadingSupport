@@ -49,6 +49,9 @@ struct ReaderView: View {
     @State private var showSettings = false
     @State private var showOutline = false
     @State private var jumpRow: Int? = nil
+    /// true のとき、jumpRow へは「画面の上から3割」の位置に合わせて移動する（現在地点へ戻るとき）
+    @State private var jumpToReadingPoint = false
+    @State private var noteTarget: NoteTarget? = nil
     @State private var zoomFile: String? = nil
     @State private var exportURL: URL? = nil
     @State private var exporting = false
@@ -71,7 +74,9 @@ struct ReaderView: View {
                                 showJa: showJa,
                                 folder: model.folder,
                                 onTap: { speech.play(from: $0) },
-                                onImageTap: { zoomFile = $0 })
+                                onImageTap: { zoomFile = $0 },
+                                note: noteForRow(row),
+                                onNote: { noteTarget = noteTargetForRow(row) })
                             .id(row.id)
                     }
                 }
@@ -102,8 +107,10 @@ struct ReaderView: View {
             }
             .onChange(of: jumpRow) { _, id in
                 guard let id else { return }
-                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
+                let anchor = jumpToReadingPoint ? UnitPoint(x: 0.5, y: 0.3) : .top
+                DispatchQueue.main.async { withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: anchor) } }
                 jumpRow = nil
+                jumpToReadingPoint = false
             }
             .onAppear {
                 // 前回読んでいた位置へ
@@ -113,7 +120,12 @@ struct ReaderView: View {
             }
         }
         .safeAreaInset(edge: .top) { if model.chapters.count >= 2 { chapterBar } }
-        .safeAreaInset(edge: .bottom) { playerBar }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                playerBar
+                BannerAdView().frame(height: 50).frame(maxWidth: .infinity).background(.bar)
+            }
+        }
         .navigationTitle(model.doc.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -133,6 +145,12 @@ struct ReaderView: View {
         // 書き出したファイルを共有シートで渡す（ファイルに保存・AirDrop・印刷など）
         .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } })) {
             if let url = exportURL { ShareSheet(items: [url]) }
+        }
+        .sheet(item: $noteTarget) { t in
+            NoteEditor(target: t) { text, color in
+                model.setNote(block: t.block, sentence: t.sentence, text: text, color: color)
+            }
+            .presentationDetents([.medium])
         }
         .alert("書き出せませんでした", isPresented: $exportFailed) { Button("OK") {} }
         // Apple の翻訳（端末内・無料）。translationConfig が設定されると動き出す
@@ -240,12 +258,17 @@ struct ReaderView: View {
                 }
             }
             HStack(spacing: 28) {
+                // 現在地点（読み上げ中の文）に戻る
+                Button { goToReadingPoint() } label: { Image(systemName: "scope") }
+                    .accessibilityLabel("現在地点に戻る")
                 Button { speech.previous() } label: { Image(systemName: "backward.end.fill") }
                 Button { speech.toggle() } label: {
                     Image(systemName: speech.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 44))
                 }
                 Button { speech.next() } label: { Image(systemName: "forward.end.fill") }
+                // 左右の釣り合いをとるための空き
+                Image(systemName: "scope").hidden()
             }
             .font(.title2)
             Text("\(min(speech.current + 1, max(speech.count, 1))) / \(speech.count) 文")
@@ -257,11 +280,61 @@ struct ReaderView: View {
         .background(.bar)
     }
 
+    // MARK: 現在地点・付箋
+
+    /// 読み上げ中（止めているときは最後に読んだ）文へ戻る。別の章を見ていたらその章に切り替える
+    private func goToReadingPoint() {
+        if model.currentChapter >= 0 {
+            model.currentChapter = model.chapter(ofSpeech: speech.current)
+        }
+        userScrolledAt = .distantPast          // 自動スクロールもすぐ再開する
+        jumpToReadingPoint = true
+        jumpRow = model.rowID(forSpeech: speech.current)
+    }
+
+    private func noteForRow(_ row: Row) -> StickyNote? {
+        guard case .pair(let from, _, _, _, _) = row.content else { return nil }
+        return model.note(block: row.block, sentence: from)
+    }
+
+    private func noteTargetForRow(_ row: Row) -> NoteTarget? {
+        guard case .pair(let from, let to, _, _, _) = row.content else { return nil }
+        let b = model.doc.blocks[row.block]
+        let en = (from..<min(to, b.sentences.count)).map { b.sentences[$0].text }.joined(separator: " ")
+        let existing = model.note(block: row.block, sentence: from)
+        return NoteTarget(block: row.block, sentence: from, english: en,
+                          text: existing?.text ?? "", color: existing?.color ?? "yellow")
+    }
+
     // MARK: 目次
 
     private var outlineSheet: some View {
         NavigationStack {
             List {
+                let notes = model.noteList
+                if !notes.isEmpty {
+                    Section("付箋") {
+                        ForEach(notes, id: \.key) { n in
+                            Button {
+                                showOutline = false
+                                if model.currentChapter >= 0, let row = model.rows.first(where: { $0.id == n.rowID }) {
+                                    model.currentChapter = model.chapter(ofBlock: row.block)
+                                }
+                                jumpToReadingPoint = true
+                                jumpRow = n.rowID
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    RoundedRectangle(cornerRadius: 2).fill(NoteStyle.color(n.note.color)).frame(width: 6)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(n.note.text).foregroundStyle(.primary).lineLimit(3)
+                                        Text(n.english).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Section(notes.isEmpty ? "" : "目次") {
                 ForEach(Array(model.outline.enumerated()), id: \.offset) { _, item in
                     Button {
                         showOutline = false
@@ -276,6 +349,7 @@ struct ReaderView: View {
                             if let ja = item.ja { Text(ja).font(.caption).foregroundStyle(.secondary) }
                         }
                     }
+                }
                 }
             }
             .navigationTitle("目次")
@@ -297,14 +371,38 @@ struct RowView: View {
     let folder: URL
     let onTap: (Int) -> Void
     let onImageTap: (String) -> Void
+    let note: StickyNote?
+    let onNote: () -> Void
+
+    private var isPair: Bool { if case .pair = row.content { return true } else { return false } }
 
     var body: some View {
-        content
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if !row.speechRange.isEmpty { onTap(row.speechRange.lowerBound) }
+        VStack(alignment: .leading, spacing: 6) {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if !row.speechRange.isEmpty { onTap(row.speechRange.lowerBound) }
+                }
+                // 長押しで付箋をつける
+                .contextMenu {
+                    if isPair {
+                        Button { onNote() } label: {
+                            Label(note == nil ? "付箋をつける" : "付箋を編集", systemImage: "note.text.badge.plus")
+                        }
+                    }
+                }
+            if let note {
+                Text(note.text)
+                    .font(.system(size: fontSize * 0.8))
+                    .foregroundStyle(Color.black.opacity(0.8))
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(NoteStyle.color(note.color), in: RoundedRectangle(cornerRadius: 4))
+                    .shadow(color: .black.opacity(0.12), radius: 1.5, x: 0, y: 1)
+                    .onTapGesture { onNote() }
             }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -420,4 +518,70 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - 付箋
+
+struct NoteTarget: Identifiable {
+    var block: Int
+    var sentence: Int
+    var english: String
+    var text: String
+    var color: String
+    var id: String { "\(block):\(sentence)" }
+}
+
+enum NoteStyle {
+    static func color(_ id: String) -> Color {
+        switch id {
+        case "pink": return Color(red: 1.0, green: 0.84, blue: 0.89)
+        case "blue": return Color(red: 0.80, green: 0.90, blue: 1.0)
+        case "green": return Color(red: 0.84, green: 0.95, blue: 0.80)
+        default: return Color(red: 1.0, green: 0.94, blue: 0.62)
+        }
+    }
+}
+
+/// 付箋を書く画面（文を長押し →「付箋をつける」）
+struct NoteEditor: View {
+    let target: NoteTarget
+    let onSave: (String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var color = "yellow"
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(target.english).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
+                }
+                Section {
+                    TextField("メモ", text: $text, axis: .vertical)
+                        .lineLimit(3...8)
+                        .focused($focused)
+                    Picker("色", selection: $color) {
+                        ForEach(StickyNote.colors, id: \.id) { c in Text(c.name).tag(c.id) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if !target.text.isEmpty {
+                    Section {
+                        Button("付箋をはがす", role: .destructive) { onSave("", color); dismiss() }
+                    }
+                }
+            }
+            .navigationTitle(target.text.isEmpty ? "付箋をつける" : "付箋を編集")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("やめる") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { onSave(text, color); dismiss() }
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear { text = target.text; color = target.color; focused = true }
+        }
+    }
 }

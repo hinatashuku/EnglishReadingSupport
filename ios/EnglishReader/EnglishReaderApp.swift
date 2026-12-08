@@ -20,6 +20,8 @@ struct EnglishReaderApp: App {
             LibraryView()
                 .environmentObject(store)
                 .environmentObject(speech)
+                // 広告の準備は画面が出てから始める（起動を遅くしないため）
+                .task { AdManager.shared.startOnce() }
         }
     }
 }

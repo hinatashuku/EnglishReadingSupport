@@ -13,7 +13,8 @@ final class ImportState: ObservableObject {
     @Published var message = ""
     @Published var error: String? = nil
 
-    func run(store: DocumentStore, onDone: @escaping (UUID) -> Void,
+    /// showAd = true なら、読み込んでいる間に全画面広告を出す（広告が閉じられ、読み込みも終わってから開く）
+    func run(store: DocumentStore, showAd: Bool = false, onDone: @escaping (UUID) -> Void,
              _ work: @escaping @Sendable (@escaping @Sendable (String) -> Void) async throws -> ReaderDocument) {
         busy = true
         message = "読み込み中…"
@@ -21,7 +22,9 @@ final class ImportState: ObservableObject {
             do {
                 let progress: @Sendable (String) -> Void = { s in Task { @MainActor in self.message = s } }
                 // 重い処理（PDFの解析など）は画面を止めないよう別スレッドで行う
-                let doc = try await Task.detached(priority: .userInitiated) { try await work(progress) }.value
+                let job = Task.detached(priority: .userInitiated) { try await work(progress) }
+                if showAd { await AdManager.shared.showInterstitialAndWait() }
+                let doc = try await job.value
                 store.add(doc)
                 busy = false
                 onDone(doc.id)
@@ -92,7 +95,7 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showURL) {
                 URLSheet { url in
-                    importer.run(store: store, onDone: open) { progress in
+                    importer.run(store: store, showAd: true, onDone: open) { progress in
                         try await Importer.fromURL(url, progress: progress)
                     }
                 }
@@ -131,7 +134,7 @@ struct LibraryView: View {
         }
         let name = url.deletingPathExtension().lastPathComponent
         let isPDF = url.pathExtension.lowercased() == "pdf"
-        importer.run(store: store, onDone: open) { progress in
+        importer.run(store: store, showAd: isPDF, onDone: open) { progress in
             defer { try? FileManager.default.removeItem(at: tmp) }
             if isPDF {
                 return try await Importer.fromPDF(url: tmp, displayName: name, progress: progress)

@@ -107,6 +107,45 @@ final class ReaderModel: ObservableObject {
         rowForSpeech.indices.contains(i) ? rowForSpeech[i] : nil
     }
 
+    // MARK: 付箋
+
+    static func noteKey(block: Int, sentence: Int) -> String { "\(block):\(sentence)" }
+
+    func note(block: Int, sentence: Int) -> StickyNote? {
+        doc.notes?[Self.noteKey(block: block, sentence: sentence)]
+    }
+
+    /// 付箋を保存する。text が空なら削除する
+    func setNote(block: Int, sentence: Int, text: String, color: String) {
+        let key = Self.noteKey(block: block, sentence: sentence)
+        var notes = doc.notes ?? [:]
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty {
+            notes[key] = nil
+        } else {
+            var n = notes[key] ?? StickyNote(text: t)
+            n.text = t
+            n.color = color
+            notes[key] = n
+        }
+        doc.notes = notes.isEmpty ? nil : notes
+        DocumentStore.save(doc)
+    }
+
+    /// 付箋の一覧（文書の順）。行の ID と、読み上げの文番号つき
+    var noteList: [(key: String, note: StickyNote, rowID: Int, speechIndex: Int, english: String)] {
+        guard let notes = doc.notes, !notes.isEmpty else { return [] }
+        var out: [(key: String, note: StickyNote, rowID: Int, speechIndex: Int, english: String)] = []
+        for row in rows {
+            guard case .pair(let from, _, _, _, _) = row.content,
+                  let n = notes[Self.noteKey(block: row.block, sentence: from)] else { continue }
+            let s = doc.blocks[row.block].sentences
+            out.append((Self.noteKey(block: row.block, sentence: from), n, row.id, row.speechRange.lowerBound,
+                        s.indices.contains(from) ? s[from].text : ""))
+        }
+        return out
+    }
+
     func saveProgress(_ sentence: Int) {
         doc.lastSentence = sentence
         DocumentStore.save(doc)

@@ -31,6 +31,17 @@
 			</array>
 		</dict>
 	</array>
+	<!-- AdMob のアプリID（いまはテスト用。AdMob に登録したら自分のIDに置き換える） -->
+	<key>GADApplicationIdentifier</key>
+	<string>ca-app-pub-3940256099942544~1458002511</string>
+	<!-- 広告の効果測定（Google のもの。公開前に AdMob のページにある一覧に置き換えるとよい） -->
+	<key>SKAdNetworkItems</key>
+	<array>
+		<dict>
+			<key>SKAdNetworkIdentifier</key>
+			<string>cstr6suwn9.skadnetwork</string>
+		</dict>
+	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 </dict>
