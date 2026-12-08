@@ -51,7 +51,6 @@ struct ReaderView: View {
     @State private var jumpRow: Int? = nil
     /// true のとき、jumpRow へは「画面の上から3割」の位置に合わせて移動する（現在地点へ戻るとき）
     @State private var jumpToReadingPoint = false
-    @State private var noteTarget: NoteTarget? = nil
     @State private var zoomFile: String? = nil
     @State private var exportURL: URL? = nil
     @State private var exporting = false
@@ -75,8 +74,8 @@ struct ReaderView: View {
                                 folder: model.folder,
                                 onTap: { speech.play(from: $0) },
                                 onImageTap: { zoomFile = $0 },
-                                note: noteForRow(row),
-                                onNote: { noteTarget = noteTargetForRow(row) })
+                                mark: noteForRow(row)?.color,
+                                onMark: { color in setMark(row, color) })
                             .id(row.id)
                     }
                 }
@@ -145,12 +144,6 @@ struct ReaderView: View {
         // 書き出したファイルを共有シートで渡す（ファイルに保存・AirDrop・印刷など）
         .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } })) {
             if let url = exportURL { ShareSheet(items: [url]) }
-        }
-        .sheet(item: $noteTarget) { t in
-            NoteEditor(target: t) { text, color in
-                model.setNote(block: t.block, sentence: t.sentence, text: text, color: color)
-            }
-            .presentationDetents([.medium])
         }
         .alert("書き出せませんでした", isPresented: $exportFailed) { Button("OK") {} }
         // Apple の翻訳（端末内・無料）。translationConfig が設定されると動き出す
@@ -259,7 +252,7 @@ struct ReaderView: View {
             }
             HStack(spacing: 28) {
                 // 現在地点（読み上げ中の文）に戻る
-                Button { goToReadingPoint() } label: { Image(systemName: "scope") }
+                Button { goToReadingPoint() } label: { Image(systemName: "bookmark.fill") }
                     .accessibilityLabel("現在地点に戻る")
                 Button { speech.previous() } label: { Image(systemName: "backward.end.fill") }
                 Button { speech.toggle() } label: {
@@ -268,7 +261,7 @@ struct ReaderView: View {
                 }
                 Button { speech.next() } label: { Image(systemName: "forward.end.fill") }
                 // 左右の釣り合いをとるための空き
-                Image(systemName: "scope").hidden()
+                Image(systemName: "bookmark.fill").hidden()
             }
             .font(.title2)
             Text("\(min(speech.current + 1, max(speech.count, 1))) / \(speech.count) 文")
@@ -280,7 +273,7 @@ struct ReaderView: View {
         .background(.bar)
     }
 
-    // MARK: 現在地点・付箋
+    // MARK: 現在地点・ハイライト
 
     /// 読み上げ中（止めているときは最後に読んだ）文へ戻る。別の章を見ていたらその章に切り替える
     private func goToReadingPoint() {
@@ -297,13 +290,9 @@ struct ReaderView: View {
         return model.note(block: row.block, sentence: from)
     }
 
-    private func noteTargetForRow(_ row: Row) -> NoteTarget? {
-        guard case .pair(let from, let to, _, _, _) = row.content else { return nil }
-        let b = model.doc.blocks[row.block]
-        let en = (from..<min(to, b.sentences.count)).map { b.sentences[$0].text }.joined(separator: " ")
-        let existing = model.note(block: row.block, sentence: from)
-        return NoteTarget(block: row.block, sentence: from, english: en,
-                          text: existing?.text ?? "", color: existing?.color ?? "yellow")
+    private func setMark(_ row: Row, _ color: String?) {
+        guard case .pair(let from, _, _, _, _) = row.content else { return }
+        model.setHighlight(block: row.block, sentence: from, color: color)
     }
 
     // MARK: 目次
@@ -313,7 +302,7 @@ struct ReaderView: View {
             List {
                 let notes = model.noteList
                 if !notes.isEmpty {
-                    Section("付箋") {
+                    Section("お気に入り") {
                         ForEach(notes, id: \.key) { n in
                             Button {
                                 showOutline = false
@@ -324,11 +313,8 @@ struct ReaderView: View {
                                 jumpRow = n.rowID
                             } label: {
                                 HStack(alignment: .top, spacing: 8) {
-                                    RoundedRectangle(cornerRadius: 2).fill(NoteStyle.color(n.note.color)).frame(width: 6)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(n.note.text).foregroundStyle(.primary).lineLimit(3)
-                                        Text(n.english).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    }
+                                    RoundedRectangle(cornerRadius: 2).fill(NoteStyle.solid(n.note.color)).frame(width: 6)
+                                    Text(n.english).foregroundStyle(.primary).lineLimit(3)
                                 }
                             }
                         }
@@ -371,8 +357,8 @@ struct RowView: View {
     let folder: URL
     let onTap: (Int) -> Void
     let onImageTap: (String) -> Void
-    let note: StickyNote?
-    let onNote: () -> Void
+    let mark: String?                    // ハイライトの色（なければ nil）
+    let onMark: (String?) -> Void
 
     private var isPair: Bool { if case .pair = row.content { return true } else { return false } }
 
@@ -384,24 +370,23 @@ struct RowView: View {
                 .onTapGesture {
                     if !row.speechRange.isEmpty { onTap(row.speechRange.lowerBound) }
                 }
-                // 長押しで付箋をつける
+                // 長押しでハイライト（お気に入り）。色を選ぶ・消す
                 .contextMenu {
                     if isPair {
-                        Button { onNote() } label: {
-                            Label(note == nil ? "付箋をつける" : "付箋を編集", systemImage: "note.text.badge.plus")
+                        ForEach(StickyNote.colors, id: \.id) { c in
+                            Button { onMark(c.id) } label: {
+                                Label(mark == c.id ? "\(c.name)（選択中）" : c.name,
+                                      systemImage: mark == c.id ? "checkmark.circle.fill" : "circle.fill")
+                            }
+                            .tint(NoteStyle.solid(c.id))
+                        }
+                        if mark != nil {
+                            Button(role: .destructive) { onMark(nil) } label: {
+                                Label("ハイライトを消す", systemImage: "xmark.circle")
+                            }
                         }
                     }
                 }
-            if let note {
-                Text(note.text)
-                    .font(.system(size: fontSize * 0.8))
-                    .foregroundStyle(Color.black.opacity(0.8))
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(NoteStyle.color(note.color), in: RoundedRectangle(cornerRadius: 4))
-                    .shadow(color: .black.opacity(0.12), radius: 1.5, x: 0, y: 1)
-                    .onTapGesture { onNote() }
-            }
         }
     }
 
@@ -477,8 +462,13 @@ struct RowView: View {
         var out = AttributedString()
         for si in from..<to where si < block.sentences.count {
             let s = block.sentences[si]
-            if si > from { out += AttributedString(s.br ? "\n" : " ") }
+            if si > from {
+                var gap = AttributedString(s.br ? "\n" : " ")
+                if let mark, !s.br { gap.backgroundColor = NoteStyle.color(mark) }
+                out += gap
+            }
             var piece = AttributedString(s.text)
+            if let mark { piece.backgroundColor = NoteStyle.color(mark) }
             if let a = activeIndex, a == row.speechRange.lowerBound + (si - from) {
                 piece.backgroundColor = highlight
             }
@@ -520,68 +510,18 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 
-// MARK: - 付箋
-
-struct NoteTarget: Identifiable {
-    var block: Int
-    var sentence: Int
-    var english: String
-    var text: String
-    var color: String
-    var id: String { "\(block):\(sentence)" }
-}
+// MARK: - ハイライト（お気に入り）
 
 enum NoteStyle {
-    static func color(_ id: String) -> Color {
+    /// 文の背景に塗る色（蛍光ペン風。半透明なのでダークモードでも読める）
+    static func color(_ id: String) -> Color { solid(id).opacity(0.38) }
+    /// 一覧の色見本など、はっきりした色
+    static func solid(_ id: String) -> Color {
         switch id {
-        case "pink": return Color(red: 1.0, green: 0.84, blue: 0.89)
-        case "blue": return Color(red: 0.80, green: 0.90, blue: 1.0)
-        case "green": return Color(red: 0.84, green: 0.95, blue: 0.80)
-        default: return Color(red: 1.0, green: 0.94, blue: 0.62)
-        }
-    }
-}
-
-/// 付箋を書く画面（文を長押し →「付箋をつける」）
-struct NoteEditor: View {
-    let target: NoteTarget
-    let onSave: (String, String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var color = "yellow"
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text(target.english).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
-                }
-                Section {
-                    TextField("メモ", text: $text, axis: .vertical)
-                        .lineLimit(3...8)
-                        .focused($focused)
-                    Picker("色", selection: $color) {
-                        ForEach(StickyNote.colors, id: \.id) { c in Text(c.name).tag(c.id) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                if !target.text.isEmpty {
-                    Section {
-                        Button("付箋をはがす", role: .destructive) { onSave("", color); dismiss() }
-                    }
-                }
-            }
-            .navigationTitle(target.text.isEmpty ? "付箋をつける" : "付箋を編集")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("やめる") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { onSave(text, color); dismiss() }
-                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .onAppear { text = target.text; color = target.color; focused = true }
+        case "pink": return Color(red: 1.0, green: 0.42, blue: 0.62)
+        case "blue": return Color(red: 0.35, green: 0.65, blue: 1.0)
+        case "green": return Color(red: 0.40, green: 0.82, blue: 0.40)
+        default: return Color(red: 1.0, green: 0.85, blue: 0.10)
         }
     }
 }

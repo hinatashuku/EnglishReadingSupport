@@ -60,11 +60,11 @@ struct ReaderDocument: Codable, Identifiable {
     var createdAt: Date
     var blocks: [Block]
     var lastSentence: Int = 0        // 前回どこまで読んだか（全体の文番号）
-    /// 付箋。キーは "ブロック番号:文番号"（その行の最初の文）。古い文書には無いので省略可にしている
+    /// ハイライト（お気に入り）。キーは "ブロック番号:文番号"（その行の最初の文）。古い文書には無いので省略可にしている
     var notes: [String: StickyNote]? = nil
 }
 
-/// 文につける付箋
+/// 文につけるハイライト（お気に入り）。text は以前の付箋のメモ（今は使わない）
 struct StickyNote: Codable, Hashable {
     var text: String
     var color: String = "yellow"
