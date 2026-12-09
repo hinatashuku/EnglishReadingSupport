@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>English Reader — 英文PDF・論文の対訳リーディング支援ツール（読み上げ＆翻訳）</title>
 <meta name="description" content="英語論文PDFや英文テキストを読み込むと、一文ごとに日本語訳を並べて表示し、音声で読み上げる無料の英文読解補助ツール。二段組PDFの整形・引用番号や数式の除去にも対応。">
 <meta property="og:title" content="English Reader — 英文対訳リーディング支援ツール">
@@ -259,6 +259,55 @@
     border: 1px dashed var(--border); border-radius: 8px;
     color: var(--muted); font-size: 12px; letter-spacing: .05em;
   }
+  /* ---------- スマホ（幅 700px 以下）用の配置 ---------- */
+  #moreBtn { display: none; }
+  #fontMinus, #fontPlus { white-space: nowrap; }
+  @media (max-width: 700px) {
+    html.ad-unset { --adbar-h: 0px; }
+    html.ad-unset #adBar { display: none; }
+    body { padding-bottom: calc(var(--adbar-h) + env(safe-area-inset-bottom)); }
+    #setup { padding: 20px 16px 40px; }
+    #setup h1 { font-size: 22px; }
+    textarea { min-height: 160px; font-size: 16px; } /* 16px 未満だと iPhone が勝手に拡大する */
+    .text-in { font-size: 16px; }
+
+    /* 上のバー：1行目に「戻る・⏮▶⏭・位置・⚙」だけを並べ、残りは⚙で開く */
+    #player { padding: 6px 10px; padding-top: calc(6px + env(safe-area-inset-top)); gap: 6px 8px; }
+    #player .sep, .kbd-hint, #layoutBtn, #seek { display: none; }
+    #player .grp { gap: 4px; }
+    .icon-btn { width: 40px; height: 38px; font-size: 16px; }
+    #playBtn { width: 54px; }
+    #pos { min-width: 0; font-size: 12px; }
+    /* 並び順：戻る・再生ボタン →（右寄せ）位置・⚙ → 設定パネル → 章送り */
+    #player .pos-grp { order: 1; margin-left: auto; }
+    #moreBtn { display: inline-flex; order: 2; }
+    #player .grp.opt { order: 3; }
+    #transStatus { order: 4; }
+    #chapterBar { order: 5; }
+    #fontMinus, #fontPlus { width: auto; padding: 0 10px; white-space: nowrap; }
+    #moreBtn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+    #player .grp.opt { display: none; }
+    #player.open .grp.opt { display: flex; width: 100%; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid var(--border); }
+    #player.open #voiceSel { flex: 1 1 100%; max-width: none; font-size: 16px; padding: 8px; }
+    #player.open #rate { flex: 1; width: auto; }
+    #player.open #rateVal { width: 44px; }
+    #hlSel { font-size: 16px; }
+    #transStatus { width: 100%; margin-left: 0; font-size: 11.5px; }
+    /* 「翻訳完了」などの表示は⚙を開いたときだけ（エラーは常に表示） */
+    #player:not(.open) #transStatus:not(.err), #transStatus:empty { display: none; }
+    #chapterBar { gap: 6px; }
+    #chapSel { flex: 1; min-width: 0; max-width: none; font-size: 16px; }
+    #chapPrev, #chapNext { padding: 0 8px; }
+    #chapPos, #chapterBar .lbl { display: none; }
+    #chapPrev, #chapNext { width: 40px; }
+
+    /* 本文：左右の余白を詰めて、文字を読みやすい大きさに */
+    #doc { padding: 8px 14px 50vh; }
+    .par { padding: 14px 0; }
+    .ja-line { padding-left: 10px; }
+    .xml-table-box, .xml-eq { -webkit-overflow-scrolling: touch; }
+  }
+
   /* ---------- PDF保存（印刷）用のレイアウト ---------- */
   @page { size: A4; margin: 15mm 14mm 16mm; }
   @media print {
@@ -356,18 +405,19 @@
       <button id="playBtn" class="icon-btn" title="再生 / 一時停止（スペースキー）">▶</button>
       <button id="nextBtn" class="icon-btn" title="次の文へ（→キー）">⏭</button>
     </div>
-    <div class="grp">
+    <button id="moreBtn" class="icon-btn" title="設定（声・速度・文字サイズなど）" aria-expanded="false">⚙</button>
+    <div class="grp pos-grp">
       <input type="range" id="seek" min="0" max="0" value="0" title="再生位置">
       <span id="pos">– / –</span>
     </div>
     <div class="sep"></div>
-    <div class="grp">
+    <div class="grp opt">
       <select id="voiceSel" title="読み上げ音声"></select>
       <input type="range" id="rate" min="0.5" max="1.75" step="0.05" value="1" title="読み上げ速度">
       <span id="rateVal">1.00×</span>
     </div>
     <div class="sep"></div>
-    <div class="grp">
+    <div class="grp opt">
       <button id="layoutBtn" class="icon-btn wide" title="縦一列 ⇔ 左右対訳の切り替え">⇄ 左右表示</button>
       <button id="fontMinus" class="icon-btn" title="文字を小さく" style="font-size:12px">A−</button>
       <button id="fontPlus" class="icon-btn" title="文字を大きく">A＋</button>
@@ -382,9 +432,9 @@
     </div>
     <span id="transStatus"></span>
     <div id="chapterBar">
-      <button id="chapPrev" class="icon-btn wide" title="前の章へ（PageUpキー）">◀ 前の章</button>
+      <button id="chapPrev" class="icon-btn wide" title="前の章へ（PageUpキー）">◀<span class="lbl"> 前の章</span></button>
       <select id="chapSel" title="章を選択"></select>
-      <button id="chapNext" class="icon-btn wide" title="次の章へ（PageDownキー）">次の章 ▶</button>
+      <button id="chapNext" class="icon-btn wide" title="次の章へ（PageDownキー）"><span class="lbl">次の章 </span>▶</button>
       <span id="chapPos"></span>
     </div>
     <div class="kbd-hint">
@@ -420,7 +470,10 @@ const ADSENSE = {
 };
 
 function initAdBar() {
-  if (!ADSENSE.client || !ADSENSE.slot) return;   // 未設定ならプレースホルダーのまま
+  if (!ADSENSE.client || !ADSENSE.slot) {           // 未設定ならプレースホルダーのまま
+    document.documentElement.classList.add('ad-unset'); // スマホではプレースホルダーを隠す（CSS）
+    return;
+  }
   const s = document.createElement('script');
   s.async = true;
   s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=' + ADSENSE.client;
@@ -450,6 +503,10 @@ const PREF_KEY  = 'enreader.prefs.v1';
 
 let mode = 'auto';           // 'auto' | 'manual'
 let layout = 'vertical';     // 'vertical'（縦・上下対訳） | 'side'（左右対訳）
+// スマホなど幅の狭い画面かどうか（CSS の @media (max-width: 700px) と同じ基準）
+const PHONE_MQ = window.matchMedia('(max-width: 700px)');
+// 狭い画面では左右対訳は読めないので、設定にかかわらず縦表示にする
+function curLayout() { return PHONE_MQ.matches ? 'vertical' : layout; }
 let chapters = [];           // { title, startPar, endPar, startSent }
 let parChap = [];            // 段落 index → 章 index
 let sentChap = [];           // 文 index → 章 index
@@ -2542,7 +2599,7 @@ function buildEnSents(container, par, from, to) {
 // 1段落ぶんの表示要素を作る。
 // 自動翻訳では「英文1文 → その訳」を交互に並べる（訳が複数文にまたがる場合だけまとめる）。
 function buildParEl(par, pi) {
-  const vertical = layout === 'vertical';
+  const vertical = curLayout() === 'vertical';
   const wrap = el('div', (vertical ? 'par' : 'rows') + (par.heading ? ' heading' : '')
     + (par.title ? ' title' : '') + (par.figure ? ' figure' : '') + (par.ref ? ' ref' : '')
     + (par.figure && par.figure.kind === 'equation' ? ' eq' : ''));
@@ -2610,7 +2667,7 @@ function buildParEl(par, pi) {
 function render() {
   const doc = $('#doc');
   doc.innerHTML = '';
-  doc.classList.toggle('vertical', layout === 'vertical');
+  doc.classList.toggle('vertical', curLayout() === 'vertical');
   paragraphs.forEach((par, pi) => doc.appendChild(buildParEl(par, pi)));
   $('#seek').max = Math.max(0, flat.length - 1);
   applyChapterVisibility();
@@ -2930,7 +2987,9 @@ const tts = {
       if (this.playing) this.playFrom(i + 1);
     };
     // Chrome では cancel 直後の speak が無視されることがあるため少し待つ
-    setTimeout(() => { if (sid === this.session && this.playing) synth.speak(u); }, 60);
+    // iPhone は「タップした瞬間」に speak しないと音が出ないことがあるので、待たずに話す
+    if (IS_IOS) synth.speak(u);
+    else setTimeout(() => { if (sid === this.session && this.playing) synth.speak(u); }, 60);
   },
 
   pause() {
@@ -2960,6 +3019,7 @@ const tts = {
   // Chrome は連続発話が長いと途中で停止するバグがあるため pause/resume で維持する
   startKeepAlive() {
     this.stopKeepAlive();
+    if (IS_IOS) return; // iPhone では一時停止→再開で止まることがあるので使わない
     this.keepAlive = setInterval(() => {
       if (synth && synth.speaking && !synth.paused) { synth.pause(); synth.resume(); }
     }, 10000);
@@ -2971,12 +3031,27 @@ const tts = {
 
 /* ---- voices ---- */
 
+// iPhone/iPad（Safari・Chrome とも中身は Safari と同じ仕組み）かどうか
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+// iPhone/Mac の「おもしろ音声」（Albert, Bubbles, Zarvox など）と、
+// 古い合成音声（Eddy, Flo, Grandma など Eloquence 系）。英語として不自然なので最後に回す。
+const NOVELTY_VOICES = /^(albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|good news|hysterical|jester|junior|organ|superstar|trinoids|whisper|wobble|zarvox|ralph|fred|kathy|eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley)\b/i;
+
 function voiceScore(v) {
   let s = 0;
   const n = v.name.toLowerCase();
+  const uri = (v.voiceURI || '').toLowerCase();
+  if (NOVELTY_VOICES.test(v.name) || uri.includes('eloquence') || uri.includes('speech.synthesis.voice')) return -10;
   if (n.includes('natural')) s += 4;           // Edge のニューラル音声
   if (n.includes('google')) s += 3;            // Chrome の Google 音声
   if (n.includes('online')) s += 1;
+  // Apple の高音質音声（設定でダウンロードしたもの）
+  if (uri.includes('premium') || n.includes('premium') || n.includes('プレミアム')) s += 6;
+  else if (uri.includes('enhanced') || n.includes('enhanced') || n.includes('拡張')) s += 5;
+  // Apple の標準で入っている、比較的自然な英語音声
+  if (/^(samantha|ava|zoe|allison|susan|tom|evan|nathan|daniel|karen|moira|tessa|serena|kate|oliver|rishi)\b/i.test(v.name)) s += 2;
   if (v.lang === 'en-US' || v.lang === 'en_US') s += 1;
   if (v.default) s += 1;
   return s;
@@ -2985,10 +3060,14 @@ function voiceScore(v) {
 function loadVoiceList() {
   if (!synth) return;
   const sel = $('#voiceSel');
-  const voices = synth.getVoices().filter(v => /^en[-_]?/i.test(v.lang));
+  let voices = synth.getVoices().filter(v => /^en[-_]?/i.test(v.lang));
   if (!voices.length) return;
+  // おもしろ音声・古い合成音声は一覧から外す（ほかに声が無いときだけ残す）
+  const usable = voices.filter(v => voiceScore(v) > -10);
+  if (usable.length) voices = usable;
   voices.sort((a, b) => voiceScore(b) - voiceScore(a) || a.name.localeCompare(b.name));
-  const prev = sel.value || prefs.voice || '';
+  // 自分で選んだ声だけ覚えておく（自動で選ばれた変な声を引き継がないため）
+  const prev = sel.value || (prefs.voicePicked ? prefs.voice : '') || '';
   sel.innerHTML = '';
   voices.forEach(v => {
     const o = el('option');
@@ -3111,6 +3190,7 @@ function savePrefs() {
   try {
     localStorage.setItem(PREF_KEY, JSON.stringify({
       voice: $('#voiceSel').value,
+      voicePicked: !!prefs.voicePicked,
       rate: $('#rate').value,
       layout,
       hl: document.documentElement.dataset.hl || 'yellow',
@@ -3257,6 +3337,7 @@ $('#rate').addEventListener('change', () => {
   if (tts.playing) tts.playFrom(tts.cur); // 新しい速度で現在の文から再開
 });
 $('#voiceSel').addEventListener('change', () => {
+  prefs.voicePicked = true;
   savePrefs();
   if (tts.playing) tts.playFrom(tts.cur);
 });
@@ -3268,6 +3349,18 @@ $('#chapNext').addEventListener('click', () =>
   setChapter((curChapter >= 0 ? curChapter : chapterOfCur()) + 1));
 $('#exportPdfBtn').addEventListener('click', exportPdf);
 $('#chapSel').addEventListener('change', e => setChapter(parseInt(e.target.value, 10)));
+
+$('#moreBtn').addEventListener('click', () => {
+  const open = $('#player').classList.toggle('open');
+  $('#moreBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+});
+// 画面の向きを変えるなどで幅が変わったら、表示形式（縦／左右）を合わせ直す
+let lastPhone = PHONE_MQ.matches;
+PHONE_MQ.addEventListener('change', () => {
+  if (PHONE_MQ.matches === lastPhone) return;
+  lastPhone = PHONE_MQ.matches;
+  if (layout === 'side' && paragraphs.length) { render(); if (tts.cur >= 0) updateHighlight('force'); }
+});
 
 function updateLayoutBtn() {
   $('#layoutBtn').textContent = layout === 'vertical' ? '⇄ 左右表示' : '⇅ 縦表示';
