@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="ja" class="no-ads">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -235,6 +235,9 @@
   }
 
   /* ---------- 下部広告バー ---------- */
+  /* 広告を出さない間は <html> に class="no-ads" を付けておく（外すと広告バーが戻る） */
+  html.no-ads { --adbar-h: 0px; }
+  html.no-ads #adBar { display: none; }
   #adBar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
     height: var(--adbar-h);
