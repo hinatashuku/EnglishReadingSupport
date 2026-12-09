@@ -885,14 +885,20 @@ function extractPaperPageLines(page, tc, pageW, pageH, boldCache) {
     }
   }
 
-  // クラスタ → 行。大きな水平ギャップ（カラム間の溝）で行を分割する
+  // 段組みの溝（左右カラムの間のすき間）をページ全体から探す。溝が狭い論文では行内の空白と区別できないため
+  const gutter = findColumnGutter(clusters, pageW);
+
+  // クラスタ → 行。大きな水平ギャップ、またはページの溝をまたぐすき間で行を分割する
   const lines = [];
   for (const c of clusters) {
     c.items.sort((a, b) => a.x - b.x);
     const segs = [];
     let seg = [], prevR = null;
     for (const r of c.items) {
-      if (prevR && r.x - (prevR.x + prevR.w) > Math.max(10, c.size * 2.2)) {
+      const prevEnd = prevR ? prevR.x + prevR.w : 0;
+      const bigGap = prevR && r.x - prevEnd > Math.max(10, c.size * 2.2);
+      const crossGutter = prevR && gutter && prevEnd <= gutter.x0 + 1 && r.x >= gutter.x1 - 1;
+      if (bigGap || crossGutter) {
         if (seg.length) segs.push(seg);
         seg = [];
       }
@@ -911,6 +917,46 @@ function extractPaperPageLines(page, tc, pageW, pageH, boldCache) {
     }
   }
   return lines;
+}
+
+/* 2段組みの溝を探す：ページ中央付近（35〜65%）で、多くの行が「左右に文字があるのにそこだけ空いている」
+ * 幅6pt以上の縦の帯を溝とみなす。全幅の行（タイトル・アブストラクト）が少しまたいでいても、
+ * 溝のある行の方が十分多ければ採用する。見つからなければ null（1段組として従来どおり） */
+function findColumnGutter(clusters, pageW) {
+  const lo = Math.floor(pageW * 0.35), hi = Math.ceil(pageW * 0.65), n = hi - lo;
+  if (n <= 0) return null;
+  const cover = new Array(n).fill(0), both = new Array(n).fill(0);
+  for (const c of clusters) {
+    let minX = Infinity, maxX = -Infinity;
+    const cov = new Uint8Array(n);
+    for (const r of c.items) {
+      minX = Math.min(minX, r.x); maxX = Math.max(maxX, r.x + r.w);
+      const a = Math.max(lo, Math.floor(r.x)), b = Math.min(hi, Math.ceil(r.x + r.w));
+      for (let x = a; x < b; x++) cov[x - lo] = 1;
+    }
+    for (let i = 0; i < n; i++) {
+      if (cov[i]) cover[i]++;
+      else if (minX < lo + i - 20 && maxX > lo + i + 20) both[i]++;   // 左右に文字がある行の中のすき間
+    }
+  }
+  let best = null, start = -1;
+  for (let i = 0; i <= n; i++) {
+    const ok = i < n && both[i] >= 8 && both[i] >= cover[i] * 0.7;
+    if (ok && start < 0) start = i;
+    if (!ok && start >= 0) {
+      if (i - start >= 6) {
+        // 帯の中でも「すき間のある行」が最も多い部分だけを溝とする（表の列間などで帯が広がるのを防ぐ）
+        let rows = 0;
+        for (let k = start; k < i; k++) rows = Math.max(rows, both[k]);
+        let a = start, b = i - 1;
+        while (both[a] < rows * 0.9) a++;
+        while (both[b] < rows * 0.9) b--;
+        if (!best || rows > best.rows) best = { x0: lo + a, x1: lo + b + 1, rows };
+      }
+      start = -1;
+    }
+  }
+  return best;
 }
 
 function segToLine(seg, cluster, pageH) {
@@ -1090,13 +1136,24 @@ function detectPaperFigures(pg, bodySize, repeated, pageNo) {
   const headerBottom = pg.h * 0.075, footerTop = pg.h * 0.93;
   const sorted = lines.slice().sort((a, b) => a.top - b.top || a.x0 - b.x0);
 
+  // 段の左右の端（本文行から求める）。中央寄せのキャプションの判定に使う
+  const colL = bodyLines.filter(l => (l.x0 + l.x1) / 2 < mid), colR = bodyLines.filter(l => (l.x0 + l.x1) / 2 >= mid);
+  const lEnd = colL.length ? Math.max(...colL.map(l => l.x1)) : mid;
+  const rStart = colR.length ? Math.min(...colR.map(l => l.x0)) : mid;
+  const isCenteredInColumn = ln => {
+    let a = left, b = right;
+    if (!(ln.x0 < mid - 10 && ln.x1 > mid + 10)) { if ((ln.x0 + ln.x1) / 2 < mid) b = lEnd; else a = rStart; }
+    return ln.x0 > a + 5 && ln.x1 < b - 1 && Math.abs((ln.x0 - a) - (b - ln.x1)) < 15;
+  };
+
   // キャプションの開始行を探す（本文より小さいか、太字の "Fig. 1." 形式）
   const caps = [];
   for (const ln of sorted) {
     const isFig = RE_FIG_CAP.test(ln.text), isTab = RE_TAB_CAP.test(ln.text);
     if (!isFig && !isTab) continue;
     if (ln.size > bodySize + 0.5) continue;
-    if (ln.size > bodySize - 0.3 && !ln.bold && !(isTab && ln.text.length < 12)) continue;
+    // 本文と同じ大きさ・太字でもないキャプション（ISPRS など）は、段の中で中央寄せの行に限って認める
+    if (ln.size > bodySize - 0.3 && !ln.bold && !(isTab && ln.text.length < 12) && !isCenteredInColumn(ln)) continue;
     caps.push({ ln, kind: isFig ? 'figure' : 'table' });
   }
   if (!caps.length) return figs;
@@ -1108,6 +1165,8 @@ function detectPaperFigures(pg, bodySize, repeated, pageNo) {
     let last = c.ln;
     for (const ln of sorted) {
       if (ln.top <= last.top + 0.5 || capLines.includes(ln)) continue;
+      // 本文と同じ字体の中央寄せキャプションは、中央寄せでない行（＝本文）が来たら終わり
+      if (last.size > bodySize - 0.3 && !last.bold && isCenteredInColumn(last) && !isCenteredInColumn(ln)) break;
       const lh = last.bottom - last.top;
       if (ln.top - last.bottom > lh * 0.9) break;
       if (Math.abs(ln.size - c.ln.size) > 0.4) continue;
@@ -1142,7 +1201,30 @@ function detectPaperFigures(pg, bodySize, repeated, pageNo) {
   };
 
   // 1) 表：キャプションの下に続く「本文ではない行」のかたまりを表とみなす
+  // 本文と同じ字体のキャプション（ISPRS など）は表の下に付く。表の上の行を集める
+  // （表のセルも本文と同じ字体なので、段の左端から始まる行を本文とみなして止める）
+  const tableAbove = c => {
+    const colStart = c.x0 <= left + 2 ? left : rStart;
+    const rows = [];
+    let lastTop = c.capTop;
+    for (const ln of sorted.slice().reverse()) {
+      if (ln.bottom >= c.capTop || !overlapsX(ln, c) || c.capLines.includes(ln)) continue;
+      if (capLineSet.has(ln) || (Math.abs(ln.size - bodySize) <= 0.6 && Math.abs(ln.x0 - colStart) <= 3)) break;
+      if (lastTop - ln.bottom > Math.max(18, (ln.bottom - ln.top) * 3)) break;
+      rows.push(ln); lastTop = Math.min(lastTop, ln.top);
+    }
+    return rows;
+  };
   for (const c of caps.filter(c => c.kind === 'table')) {
+    const plain = c.ln.size > bodySize - 0.3 && !c.ln.bold && isCenteredInColumn(c.ln);
+    if (plain) {
+      const above = tableAbove(c);
+      if (above.length >= 2) {
+        addFig(c, Math.min(...above.map(l => l.top)) - 4, c.capTop - 1,
+          Math.min(...above.map(l => l.x0)) - 2, Math.max(...above.map(l => l.x1)) + 6);
+        continue;
+      }
+    }
     let lastBottom = c.capBottom, rows = [];
     for (const ln of sorted) {
       if (ln.top <= c.capBottom || !overlapsX(ln, c) || c.capLines.includes(ln)) continue;
@@ -1406,8 +1488,18 @@ function buildPaperDoc(pages) {
       }
       for (let k = lines.length - 1; k >= 0; k--) if (!lines[k].text) lines.splice(k, 1);
       if (!lines.length) continue;
-      // 図表キャプションブロックは丸ごと除去
-      if (RE_CAPTION_P.test(lines[0].text) && lines[0].size <= bodySize + 0.5) continue;
+      // 図表キャプションは除去。ただしキャプションのすぐ下に本文が続いて同じブロックになった場合は、
+      // キャプションの行だけを外す（段の幅いっぱいでない行＝キャプションの最終行とみなす）
+      if (RE_CAPTION_P.test(lines[0].text) && lines[0].size <= bodySize + 0.5) {
+        const bl = Math.min(...lines.map(l => l.x0)), br = Math.max(...lines.map(l => l.x1));
+        let n = 0;
+        while (n < lines.length) {
+          const ln = lines[n++];
+          if (ln.x0 > bl + 5 || ln.x1 < br - 20) break;
+        }
+        lines.splice(0, n);
+        if (!lines.length) continue;
+      }
 
       // 参考文献の中：見出し（Appendix など）が来るまで、すべて参考文献の行として集める
       if (inRefs) {
