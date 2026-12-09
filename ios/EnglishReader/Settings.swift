@@ -57,10 +57,10 @@ enum AppSettings {
 
     static func highlightColor(_ id: String, dark: Bool) -> Color {
         switch id {
-        case "green": return dark ? Color(red: 0.47, green: 0.78, blue: 0.43).opacity(0.22) : Color(red: 0.86, green: 0.95, blue: 0.83)
-        case "pink": return dark ? Color(red: 0.94, green: 0.55, blue: 0.69).opacity(0.22) : Color(red: 0.99, green: 0.89, blue: 0.93)
-        case "gray": return dark ? Color.white.opacity(0.12) : Color(red: 0.90, green: 0.90, blue: 0.88)
-        default: return dark ? Color(red: 0.98, green: 0.84, blue: 0.31).opacity(0.22) : Color(red: 1.0, green: 0.96, blue: 0.72)
+        case "green": return dark ? Color(red: 0.47, green: 0.85, blue: 0.43).opacity(0.40) : Color(red: 0.72, green: 0.94, blue: 0.62)
+        case "pink": return dark ? Color(red: 1.0, green: 0.55, blue: 0.72).opacity(0.40) : Color(red: 1.0, green: 0.76, blue: 0.86)
+        case "gray": return dark ? Color.white.opacity(0.22) : Color(red: 0.84, green: 0.84, blue: 0.82)
+        default: return dark ? Color(red: 1.0, green: 0.86, blue: 0.25).opacity(0.40) : Color(red: 1.0, green: 0.90, blue: 0.40)
         }
     }
 }

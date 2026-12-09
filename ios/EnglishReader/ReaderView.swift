@@ -251,17 +251,12 @@ struct ReaderView: View {
                 }
             }
             HStack(spacing: 28) {
-                // 現在地点（読み上げ中の文）に戻る
-                Button { goToReadingPoint() } label: { Image(systemName: "bookmark.fill") }
-                    .accessibilityLabel("現在地点に戻る")
                 Button { speech.previous() } label: { Image(systemName: "backward.end.fill") }
                 Button { speech.toggle() } label: {
                     Image(systemName: speech.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 44))
                 }
                 Button { speech.next() } label: { Image(systemName: "forward.end.fill") }
-                // 左右の釣り合いをとるための空き
-                Image(systemName: "bookmark.fill").hidden()
             }
             .font(.title2)
             Text("\(min(speech.current + 1, max(speech.count, 1))) / \(speech.count) 文")
@@ -271,6 +266,10 @@ struct ReaderView: View {
         .padding(.top, 8)
         .padding(.bottom, 4)
         .background(.bar)
+        // ボタン以外の余白を押すと、読み上げ中の文に戻る
+        .contentShape(Rectangle())
+        .onTapGesture { goToReadingPoint() }
+        .accessibilityAction(named: "現在地点に戻る") { goToReadingPoint() }
     }
 
     // MARK: 現在地点・ハイライト
