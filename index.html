@@ -256,6 +256,15 @@
     color: var(--muted); font-size: 12px; letter-spacing: .05em;
   }
 
+  /* ---------- 使えるブラウザの注意書き ---------- */
+  .env-note {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 16px; margin: 0 0 22px; font-size: 13px; color: var(--muted);
+  }
+  .env-note strong { color: var(--text); font-size: 13.5px; }
+  .env-note ul { margin: 4px 0 0; padding-left: 1.2em; }
+  .env-note li { margin: 2px 0; }
+
   /* ---------- ご意見・不具合報告 ---------- */
   #fbDialog {
     border: 1px solid var(--border); border-radius: 12px;
@@ -276,6 +285,15 @@
 <section id="setup">
   <h1>📖 English Reader</h1>
   <p class="subtitle">英語論文のPDFや英文テキストを読み込むと、一文ごとに「英文 → 日本語訳」を交互に表示し（訳は段落の文脈ごと翻訳）、文単位で読み上げます。二段組PDFの読み順復元・引用番号や数式の除去にも対応。すべてブラウザ内で動作し、アカウント登録は不要です。</p>
+  <div class="env-note">
+    <strong>🔊 使えるブラウザ</strong>
+    <ul>
+      <li>Chrome・Safari・Edge・Firefox なら、パソコンでもスマホでも使えます。</li>
+      <li>読み上げの声は、ブラウザと端末に入っている声を使うので、環境によって聞こえ方が変わります。Edge や Chrome は自然な声が多く、Firefox は機械っぽく聞こえることがあります。</li>
+      <li>iPhone では、画面を消したり別のアプリに切り替えたりすると、読み上げが止まることがあります。</li>
+      <li>LINE や Instagram などのアプリの中で開いたページでは、うまく動かないことがあります。右上のメニューから「ブラウザで開く」を選んでください。</li>
+    </ul>
+  </div>
 
   <label class="head" for="enInput">英文（貼り付け、または PDF / テキストファイルを読み込み）</label>
   <div class="file-row">
