@@ -303,18 +303,19 @@
   </div>
   <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;段落と改行はそのまま表示されます。PDFからコピーして改行が崩れたテキストは、自動で整えます。"></textarea>
 
-  <label class="head">日本語訳の用意のしかた</label>
-  <div class="mode-row">
+  <label class="head">日本語訳</label>
+  <p class="hint" style="margin-top:0">Google翻訳で自動で訳します（ネット接続が必要です）。</p>
+  <!-- 一般公開版は「Google翻訳の自動翻訳」だけ。訳の作り方・翻訳エンジンの選択欄は隠す（仕組みは自分用と共通のまま） -->
+  <div class="mode-row" style="display:none">
     <label><input type="radio" name="mode" value="auto" checked> 自動翻訳する（ネット接続が必要）</label>
     <label><input type="radio" name="mode" value="manual"> 自分で訳文を貼り付ける（DeepL・ChatGPT訳など）</label>
   </div>
   <p class="hint">段落ごとにまとめて翻訳してから一文ずつに割り当てるので、短く区切って読めて、訳も文脈に沿った自然なものになります。元の段落と改行はそのまま保持されます。よく使われる見出し（Abstract → 概要 など）は辞書で訳します。</p>
 
-  <div id="engineWrap">
+  <div id="engineWrap" style="display:none">
     <label class="head">翻訳エンジン（自動翻訳のとき）</label>
     <div class="mode-row">
       <label><input type="radio" name="engine" value="google" checked> Google翻訳（無料・設定不要・非公式なので止まる可能性あり）</label>
-      <label><input type="radio" name="engine" value="deepl"> DeepL（自分のAPIキーを使う・新規登録の無料枠は1回限り100万文字）</label>
     </div>
     <div id="deeplBox" class="deepl-box">
       <label class="small-label" for="deeplUrl">中継スクリプトのURL（Google Apps Script の「ウェブアプリ」URL）</label>
@@ -343,7 +344,7 @@
   <footer class="site-foot">
     <a href="#" class="fb-open">💬 ご意見・不具合を送る</a> ｜
     <a href="privacy.html">プライバシーポリシー・免責事項</a>
-    <span> ｜ 入力したテキストやPDFがサーバーに保存されることはありません（翻訳時に、選んだ翻訳エンジン（Google翻訳、または自分で設定したDeepL）へ段落単位で送信されます）。</span>
+    <span> ｜ 入力したテキストやPDFがサーバーに保存されることはありません（翻訳のため、英文が段落単位で Google翻訳へ送信されます）。</span>
   </footer>
 </section>
 
@@ -2377,7 +2378,7 @@ function restoreSession() {
   try { data = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { return false; }
   if (!data || !data.enText) return false;
   mode = data.mode || 'auto';
-  engine = data.engine || 'google';
+  engine = 'google';   // 一般公開版は Google翻訳のみ
   buildDoc(data.enText, data.jaText || '', Array.isArray(data.items) ? data.items : null);
   if (mode === 'auto' && Array.isArray(data.parGroups) && data.parGroups.length === paragraphs.length) {
     paragraphs.forEach((p, i) => {
@@ -2462,12 +2463,11 @@ $('#startBtn').addEventListener('click', startReader);
 /* ---- 翻訳エンジン（Google / DeepL）の設定 ---- */
 {
   const conf = loadDeeplConf();
-  if (conf.engine === 'deepl') document.querySelector('input[name="engine"][value="deepl"]').checked = true;
   $('#deeplUrl').value = conf.url || '';
   $('#deeplToken').value = conf.token || '';
   const sync = () => {
     $('#deeplBox').classList.toggle('on', document.querySelector('input[name="engine"]:checked').value === 'deepl');
-    $('#engineWrap').style.display = document.querySelector('input[name="mode"]:checked').value === 'auto' ? '' : 'none';
+    $('#engineWrap').style.display = 'none';   // 一般公開版は選択欄を出さない
   };
   sync();
   $$('input[name="engine"], input[name="mode"]').forEach(r => r.addEventListener('change', () => { sync(); saveDeeplConf(); }));
