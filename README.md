@@ -26,6 +26,14 @@
 | `ads.txt` | AdSense 用 ads.txt のテンプレート |
 | `pdf.min.js` / `pdf.worker.min.js` | PDF 解析ライブラリ（pdfjs-dist 3.11.174 を同梱） |
 
+## 公開手順（Vercel・一般公開版）
+
+一般公開版は `site` ブランチを Vercel（無料の Hobby プラン）で公開します。
+
+1. Vercel で **Add New… → Project** からこのリポジトリを Import（Root Directory は `./`、Framework Preset は Other）
+2. **Settings → Environments → Production → Branch Tracking** を `site` にする
+3. **Analytics** を Enable にすると、アクセス数が見られます（`〜.vercel.app` で開いたときだけ計測）
+
 ## 公開手順（GitHub Pages）
 
 1. このリポジトリの **Settings → Pages** を開く
