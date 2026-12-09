@@ -8,6 +8,18 @@
 <meta property="og:title" content="English Reader — 英文対訳リーディング支援ツール">
 <meta property="og:description" content="英語論文PDFを読み込んで、文ごとの対訳表示と読み上げで効率よく読解。ブラウザだけで動作します。">
 <meta property="og:type" content="website">
+<script>
+  /* アクセス数の計測（Vercel Web Analytics・Cookieなし）。
+   * Vercel で公開したページ（〜.vercel.app）でだけ読み込む。
+   * 独自ドメインを付けたら、そのドメインもここに足す。 */
+  if (/\.vercel\.app$/.test(location.hostname)) {
+    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+    const s = document.createElement('script');
+    s.defer = true;
+    s.src = '/_vercel/insights/script.js';
+    document.head.appendChild(s);
+  }
+</script>
 <style>
   :root {
     --bg: #f6f6f3;
@@ -243,6 +255,19 @@
     border: 1px dashed var(--border); border-radius: 8px;
     color: var(--muted); font-size: 12px; letter-spacing: .05em;
   }
+
+  /* ---------- ご意見・不具合報告 ---------- */
+  #fbDialog {
+    border: 1px solid var(--border); border-radius: 12px;
+    background: var(--panel); color: var(--text);
+    padding: 20px 22px; width: min(520px, 92vw);
+  }
+  #fbDialog::backdrop { background: rgba(0,0,0,.35); }
+  #fbDialog h2 { font-size: 17px; margin: 0 0 4px; }
+  #fbDialog textarea { min-height: 140px; height: 140px; }
+  .fb-kinds { display: flex; gap: 16px; flex-wrap: wrap; font-size: 14px; }
+  .fb-check { display: flex; gap: 6px; align-items: flex-start; font-size: 12.5px; color: var(--muted); margin-top: 12px; }
+  #fbStatus { font-size: 13px; }
 </style>
 </head>
 <body>
@@ -298,6 +323,7 @@
   </div>
 
   <footer class="site-foot">
+    <a href="#" class="fb-open">💬 ご意見・不具合を送る</a> ｜
     <a href="privacy.html">プライバシーポリシー・免責事項</a>
     <span> ｜ 入力したテキストやPDFがサーバーに保存されることはありません（翻訳時に、選んだ翻訳エンジン（Google翻訳、または自分で設定したDeepL）へ段落単位で送信されます）。</span>
   </footer>
@@ -308,6 +334,7 @@
   <header id="player">
     <div class="grp">
       <button id="backBtn" class="icon-btn" title="入力画面に戻る">←</button>
+      <button class="icon-btn fb-open" title="ご意見・不具合を送る">💬</button>
     </div>
     <div class="sep"></div>
     <div class="grp">
@@ -355,6 +382,32 @@
 
 <div id="noTTS">このブラウザは音声読み上げ（Web Speech API）に対応していません。Chrome または Edge をお使いください。</div>
 
+<!-- ================= ご意見・不具合報告 ================= -->
+<dialog id="fbDialog">
+  <form id="fbForm" method="dialog">
+    <h2>ご意見・不具合を送る</h2>
+    <p class="hint" style="margin-top:0">使ってみた感想・ほしい機能・うまく動かなかった点など、気軽にお送りください。</p>
+    <label class="small-label">種類</label>
+    <div class="fb-kinds">
+      <label><input type="radio" name="fbKind" value="不具合" checked> 不具合</label>
+      <label><input type="radio" name="fbKind" value="要望"> 要望</label>
+      <label><input type="radio" name="fbKind" value="感想"> 感想</label>
+      <label><input type="radio" name="fbKind" value="その他"> その他</label>
+    </div>
+    <label class="small-label" for="fbMsg">内容</label>
+    <textarea id="fbMsg" class="text-in" maxlength="3000" required placeholder="例：〇〇のPDFを読み込むと、図の位置がずれる"></textarea>
+    <label class="small-label" for="fbContact">返信がほしい場合の連絡先（任意）</label>
+    <input type="text" id="fbContact" class="text-in" maxlength="200" placeholder="メールアドレス、SNSのIDなど" autocomplete="off">
+    <label class="fb-check"><input type="checkbox" id="fbEnv" checked>
+      <span>使っている環境（ブラウザの種類・画面の大きさ・どの画面からか）も一緒に送る。読み込んだ文書の中身は送られません。</span></label>
+    <div class="btn-row tight" style="margin-top:18px">
+      <button type="button" id="fbSend" class="btn primary">送信</button>
+      <button type="button" id="fbClose" class="btn">閉じる</button>
+      <span id="fbStatus" class="hint"></span>
+    </div>
+  </form>
+</dialog>
+
 <!-- ================= 下部広告バー ================= -->
 <div id="adBar">
   <div id="adSlot">
@@ -397,6 +450,61 @@ function initAdBar() {
   ins.setAttribute('data-full-width-responsive', 'true');
   slot.appendChild(ins);
   (window.adsbygoogle = window.adsbygoogle || []).push({});
+}
+
+/* ---- ご意見・不具合報告（Googleフォームに送る） ----
+ * formId:  Googleフォームの回答用URL「https://docs.google.com/forms/d/e/【ここ】/viewform」の部分
+ * entries: 各質問の番号（entry.数字）。フォームのページから読み取って設定する。
+ * 未設定の間は「ご意見を送る」ボタンを出さない。 */
+const FEEDBACK = {
+  formId: '',
+  entries: { kind: '', message: '', contact: '', env: '' }
+};
+
+function initFeedback() {
+  const ready = FEEDBACK.formId && FEEDBACK.entries.message;
+  document.querySelectorAll('.fb-open').forEach(b => {
+    if (!ready) { b.style.display = 'none'; return; }
+    b.addEventListener('click', e => {
+      e.preventDefault();
+      document.getElementById('fbStatus').textContent = '';
+      document.getElementById('fbSend').disabled = false;
+      document.getElementById('fbDialog').showModal();
+    });
+  });
+  if (!ready) return;
+  document.getElementById('fbClose').addEventListener('click', () => document.getElementById('fbDialog').close());
+  document.getElementById('fbSend').addEventListener('click', async () => {
+    const msg = document.getElementById('fbMsg').value.trim();
+    const status = document.getElementById('fbStatus');
+    if (!msg) { status.textContent = '内容を入力してください。'; return; }
+    const E = FEEDBACK.entries;
+    const body = new URLSearchParams();
+    body.append('entry.' + E.message, msg);
+    if (E.kind) body.append('entry.' + E.kind, document.querySelector('input[name="fbKind"]:checked').value);
+    if (E.contact) body.append('entry.' + E.contact, document.getElementById('fbContact').value.trim());
+    if (E.env && document.getElementById('fbEnv').checked) {
+      const screenName = document.getElementById('reader').style.display === 'block' ? '読む画面' : '入力画面';
+      body.append('entry.' + E.env, [
+        '画面: ' + screenName,
+        '画面サイズ: ' + window.innerWidth + '×' + window.innerHeight,
+        'ブラウザ: ' + navigator.userAgent
+      ].join('\n'));
+    }
+    const btn = document.getElementById('fbSend');
+    btn.disabled = true;
+    status.textContent = '送信中…';
+    try {
+      // Googleフォームは返事の中身を読めない（no-cors）。通信エラーにならなければ届いている。
+      await fetch('https://docs.google.com/forms/d/e/' + FEEDBACK.formId + '/formResponse',
+                  { method: 'POST', mode: 'no-cors', body });
+      status.textContent = '送信しました。ありがとうございます！';
+      document.getElementById('fbMsg').value = '';
+    } catch (e) {
+      status.textContent = '送信できませんでした。ネット接続を確認して、もう一度お試しください。';
+      btn.disabled = false;
+    }
+  });
 }
 
 const $  = s => document.querySelector(s);
@@ -2481,6 +2589,7 @@ window.addEventListener('beforeunload', () => { if (synth) synth.cancel(); });
 /* ================= init ================= */
 
 initAdBar();
+initFeedback();
 
 if (!synth) {
   $('#noTTS').style.display = 'block';
