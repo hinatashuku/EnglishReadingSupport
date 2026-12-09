@@ -340,7 +340,6 @@
 
   <div class="btn-row">
     <button id="startBtn" class="btn primary">対訳ビューを開く →</button>
-    <button id="sampleBtn" class="btn">サンプル文で試す</button>
     <button id="restoreBtn" class="btn" style="display:none">前回のドキュメントを開く</button>
   </div>
 
@@ -2502,23 +2501,6 @@ $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
   $('#jaInputWrap').style.display =
     document.querySelector('input[name="mode"]:checked').value === 'manual' ? 'block' : 'none';
 }));
-
-$('#sampleBtn').addEventListener('click', () => {
-  $('#enInput').value =
-`The Surprising Science of Learning a Second Language
-
-For decades, researchers believed that the ability to learn a new language declined sharply after childhood. Recent studies, however, paint a more encouraging picture. While young children do acquire native-like pronunciation more easily, adults often learn vocabulary and grammar faster, because they can draw on strategies and knowledge that children simply do not have.
-
-Comprehensible Input
-
-One of the most effective techniques is known as comprehensible input. The idea, proposed by the linguist Stephen Krashen, is that we acquire language when we understand messages that are slightly beyond our current level. In other words, reading an article that you can mostly follow — with a little help — does far more for your ability than memorizing lists of isolated words.
-
-The Power of Listening
-
-Listening plays an equally important role. When you hear a sentence read aloud while following the text with your eyes, your brain links the sound, the spelling, and the meaning at the same time. This multi-sensory connection makes it much more likely that the words will be available to you later, both in reading and in conversation.`;
-  document.querySelector('input[name="mode"][value="auto"]').checked = true;
-  $('#jaInputWrap').style.display = 'none';
-});
 
 // 文クリック：そこから再生（翻訳失敗の段落はクリックで再翻訳）
 $('#doc').addEventListener('click', e => {
