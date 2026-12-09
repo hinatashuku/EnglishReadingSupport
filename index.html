@@ -188,6 +188,15 @@
   .par.figure, .rows.figure { padding: 18px 4px; }
   .fig-img { margin: 0 0 10px; text-align: center; }
   .fig-img.eq-img { margin: 0; }
+  /* 論文XMLの表・数式 */
+  .xml-table-box { overflow-x: auto; text-align: left; }
+  .xml-table { border-collapse: collapse; font-size: .82em; margin: 0 auto; }
+  .xml-table th, .xml-table td { border: 1px solid var(--border); padding: 3px 7px; vertical-align: top; }
+  .xml-table th { background: var(--panel); }
+  .xml-table-foot { font-size: .78em; color: var(--muted); margin-top: 4px; }
+  .xml-eq { display: flex; align-items: center; justify-content: center; gap: 1.5em; overflow-x: auto; font-size: 1.1em; padding: 4px 0; }
+  .xml-eq math { margin: 0; }
+  .xml-eq-num { color: var(--muted); font-size: .9em; white-space: nowrap; }
   .fig-img.eq-img img { border: none; border-radius: 0; max-height: 9em; }
   .par.figure.eq, .rows.figure.eq { padding: 6px 4px; }
   .fig-img img {
@@ -282,11 +291,11 @@
   <h1>📖 English Reader</h1>
   <p class="subtitle">英語論文のPDFや英文テキストを読み込むと、一文ごとに「英文 → 日本語訳」を交互に表示し（訳は段落の文脈ごと翻訳）、文単位で読み上げます。二段組PDFの読み順復元・引用番号や数式の除去にも対応。すべてブラウザ内で動作し、アカウント登録は不要です。</p>
 
-  <label class="head" for="enInput">英文（貼り付け、または PDF / テキストファイルを読み込み）</label>
+  <label class="head" for="enInput">英文（貼り付け、または PDF / 論文XML / テキストファイルを読み込み）</label>
   <div class="file-row">
-    <button id="pdfBtn" class="btn">📄 PDF / テキストファイルを開く</button>
-    <input type="file" id="fileInput" accept=".pdf,.txt,application/pdf,text/plain" hidden>
-    <span id="fileStatus">ファイルはこの画面にドラッグ＆ドロップでも読み込めます</span>
+    <button id="pdfBtn" class="btn">📄 PDF / XML / テキストファイルを開く</button>
+    <input type="file" id="fileInput" accept=".pdf,.txt,.xml,.nxml,application/pdf,text/plain,application/xml,text/xml,image/*" multiple hidden>
+    <span id="fileStatus">ドラッグ＆ドロップでも読み込めます。論文XMLとPDFを一緒に選ぶと、本文はXML・図はPDFから使います</span>
   </div>
   <textarea id="enInput" placeholder="Paste the English text here.&#10;&#10;段落と改行はそのまま表示されます。PDFからコピーして改行が崩れたテキストは、自動で整えます。"></textarea>
 
@@ -1611,46 +1620,486 @@ async function extractPaperText(file, onProgress) {
 
 /* ================= ファイル読み込み ================= */
 
-async function importFile(file) {
-  const status = $('#fileStatus');
+/* ================= 論文XML（JATS形式）の読み込み =================
+ * PubMed Central / Europe PMC / PLOS / eLife などが配布する論文XML（JATS）から、
+ * タイトル・見出し・段落・図表・数式・参考文献を、PDFの解析なしでそのまま取り出す。
+ * 出力は PDF の論文モード（buildPaperDoc）と同じ「構造つき要素列」なので、表示・翻訳・読み上げはそのまま共通。 */
+
+const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
+const XML_BLOCKS = new Set(['fig', 'fig-group', 'table-wrap', 'table-wrap-group', 'disp-formula', 'disp-formula-group',
+  'list', 'disp-quote', 'boxed-text', 'supplementary-material', 'def-list', 'statement', 'code', 'preformat',
+  'media', 'graphic', 'alternatives', 'speech', 'verse-group', 'array']);
+
+function looksLikeJats(text) {
+  return /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE[^>]*>\s*)?<(?:\w+:)?article[\s>]/.test(text.slice(0, 3000))
+    || /<(?:\w+:)?article[\s>][\s\S]{0,4000}<(?:\w+:)?(?:front|article-meta)[\s>]/.test(text.slice(0, 6000));
+}
+
+// XML を DOM にする。DTD は読み込まれないため、&nbsp; などの名前つき文字参照は先に文字へ直しておく
+function parseXmlText(text) {
+  const ta = document.createElement('textarea');
+  text = text.replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?>/i, '')
+    .replace(/&(?!(?:amp|lt|gt|quot|apos);)([a-zA-Z][a-zA-Z0-9]*);/g, m => { ta.innerHTML = m; return ta.value === m ? '' : ta.value; });
+  const dom = new DOMParser().parseFromString(text, 'application/xml');
+  if (dom.getElementsByTagName('parsererror').length) throw new Error('XMLとして読み込めませんでした（形式が壊れている可能性があります）');
+  return dom;
+}
+
+const xKids = (node, ...names) => node ? [...node.children].filter(c => names.includes(c.localName)) : [];
+const xKid = (node, ...names) => xKids(node, ...names)[0] || null;
+function xFind(node, name) {           // 子孫から最初の要素（名前空間は無視）
+  if (!node) return null;
+  for (const c of node.getElementsByTagName('*')) if (c.localName === name) return c;
+  return null;
+}
+const xSquash = s => s.replace(/\s+/g, ' ').trim();
+
+// 数式を本文用の文字列に（読み上げ・翻訳用。alttext があればそれを使う）
+function xMathText(node) {
+  const math = node.localName === 'math' ? node : xFind(node, 'math');
+  if (math) return xSquash(math.getAttribute('alttext') || math.textContent);
+  const tex = xFind(node, 'tex-math');
+  if (tex) return xSquash(tex.textContent);
+  return xSquash(node.textContent);
+}
+
+// 本文中の文字列を取り出す。引用番号だけの参照（[3] や上付きの 3,4）は除き、図表などのブロックは別扱い
+function xInline(node) {
+  let s = '';
+  for (const c of node.childNodes) {
+    if (c.nodeType === 3 || c.nodeType === 4) { s += c.nodeValue; continue; }
+    if (c.nodeType !== 1) continue;
+    const ln = c.localName;
+    if (XML_BLOCKS.has(ln) || ln === 'fn' || ln === 'object-id') continue;
+    if (ln === 'xref') {
+      const t = xInline(c);
+      if (c.getAttribute('ref-type') === 'bibr' && /^[\s\d,;–—\-−]*$/.test(t)) continue;
+      s += t; continue;
+    }
+    if (ln === 'inline-formula' || ln === 'math') { s += ' ' + xMathText(c) + ' '; continue; }
+    if (ln === 'sup') {
+      // 上付きの引用番号（<sup><xref ref-type="bibr">3</xref>,<xref …>4</xref></sup>）は丸ごと除く
+      const t = xInline(c);
+      const allBib = [...c.children].length && [...c.children].every(k => k.localName === 'xref' && k.getAttribute('ref-type') === 'bibr');
+      if (allBib && /^[\s\d,;–—\-−]*$/.test(t)) continue;
+      s += t; continue;
+    }
+    if (ln === 'break') { s += ' '; continue; }
+    if (ln === 'name') {          // 人名：姓と名の間に空白を入れる
+      const sn = xKid(c, 'surname'), gn = xKid(c, 'given-names');
+      if (sn) { s += xSquash(sn.textContent) + (gn ? ' ' + xSquash(gn.textContent) : ''); continue; }
+    }
+    s += xInline(c);
+  }
+  return s;
+}
+function xCleanText(s) {
+  s = xSquash(s);
+  // 引用を除いた跡に残る空の括弧 "[ ]" "( , )" を消す
+  s = s.replace(/\s*[\[(][\s,;–—\-−]*[\])]/g, '');
+  return cleanInlineP(s);
+}
+
+// MathML を安全な形で複製して、HTML に埋め込める文字列にする（ブラウザが数式として描画する）
+function xMathHtml(math) {
+  const copy = src => {
+    if (src.nodeType === 3) return document.createTextNode(src.nodeValue);
+    if (src.nodeType !== 1) return null;
+    if (/^(?:annotation|annotation-xml|maction|semantics)$/.test(src.localName) && src.localName !== 'semantics') return null;
+    if (src.localName === 'semantics') {           // semantics は最初の表示用の子だけ使う
+      const first = [...src.children].find(k => !/^annotation/.test(k.localName));
+      return first ? copy(first) : null;
+    }
+    const e = document.createElementNS(MATHML_NS, src.localName);
+    for (const a of src.attributes) {
+      const n = a.localName;
+      if (/^on/i.test(n) || /href|src|xmlns|^id$/i.test(n) || a.prefix) continue;
+      e.setAttribute(n, a.value);
+    }
+    for (const k of src.childNodes) { const kc = copy(k); if (kc) e.appendChild(kc); }
+    return e;
+  };
+  const m = copy(math);
+  if (!m) return '';
+  m.setAttribute('display', 'block');
+  return new XMLSerializer().serializeToString(m);
+}
+
+const xEsc = s => s.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+// 表（XHTML の table）を、文字と結合セルだけを残した安全な HTML にする
+function xTableHtml(table) {
+  let h = '<table class="xml-table">';
+  const rowHtml = tr => '<tr>' + xKids(tr, 'th', 'td').map(c => {
+    const tag = c.localName;
+    let attrs = '';
+    for (const a of ['colspan', 'rowspan']) {
+      const v = parseInt(c.getAttribute(a), 10);
+      if (v > 1 && v < 100) attrs += ` ${a}="${v}"`;
+    }
+    const al = c.getAttribute('align');
+    if (/^(left|center|right)$/.test(al || '')) attrs += ` style="text-align:${al}"`;
+    return `<${tag}${attrs}>${xEsc(xSquash(xInline(c)))}</${tag}>`;
+  }).join('') + '</tr>';
+  for (const part of table.children) {
+    if (part.localName === 'tr') h += rowHtml(part);
+    else if (/^(thead|tbody|tfoot)$/.test(part.localName)) h += `<${part.localName}>` + xKids(part, 'tr').map(rowHtml).join('') + `</${part.localName}>`;
+  }
+  return h + '</table>';
+}
+
+// 図・表のキャプション文字列（"Figure 1. タイトル. 説明…"）
+function xCaption(node) {
+  const label = xKid(node, 'label');
+  const cap = xKid(node, 'caption');
+  const parts = [];
+  if (label) parts.push(xCleanText(xInline(label)).replace(/[.:]?$/, '.'));
+  if (cap) {
+    for (const c of cap.children) {
+      if (c.localName === 'title' || c.localName === 'p') {
+        const t = xCleanText(xInline(c));
+        if (t) parts.push(/[.!?:]$/.test(t) ? t : t + '.');
+      }
+    }
+  }
+  return parts.join(' ');
+}
+
+// 参考文献1件の表示用文字列とタイトル
+function xRefEntry(ref) {
+  const label = xKid(ref, 'label');
+  const cit = xKid(ref, 'mixed-citation', 'element-citation', 'citation', 'nlm-citation');
+  const lab = label ? xSquash(label.textContent).replace(/^\[?(\d+)\]?\.?$/, '[$1]') + ' ' : '';
+  if (!cit) return { text: lab + xSquash(ref.textContent), title: '' };
+  const titleEl = xFind(cit, 'article-title') || xFind(cit, 'chapter-title') || xFind(cit, 'data-title')
+    || (/book|thesis|report/.test(cit.getAttribute('publication-type') || '') ? xKid(cit, 'source') : null);
+  const title = titleEl ? xSquash(xInline(titleEl)).replace(/[.]$/, '') : '';
+  const hasPunct = [...cit.childNodes].some(n => n.nodeType === 3 && /[.,;:]/.test(n.nodeValue));
+  if (cit.localName === 'mixed-citation' || hasPunct) {
+    return { text: lab + xSquash(xInline(cit)), title };
+  }
+  // element-citation は要素の間に区切りがないので、よくある形に組み立てる
+  const names = xKids(xKid(cit, 'person-group') || cit, 'name', 'string-name', 'collab').map(n => {
+    if (n.localName === 'collab') return xSquash(n.textContent);
+    const sn = xKid(n, 'surname'), gn = xKid(n, 'given-names');
+    return xSquash((sn ? sn.textContent : n.textContent) + (gn ? ' ' + gn.textContent : ''));
+  });
+  const etal = xFind(cit, 'etal') ? ', et al.' : '';
+  const t = k => { const e = xKid(cit, k); return e ? xSquash(xInline(e)) : ''; };
+  const year = t('year');
+  const src = titleEl && titleEl.localName === 'source' ? '' : t('source');
+  const vol = t('volume'), iss = t('issue'), fp = t('fpage'), lp = t('lpage'), eid = t('elocation-id');
+  let where = src;
+  if (vol) where += (where ? ' ' : '') + vol + (iss ? `(${iss})` : '');
+  if (fp) where += ':' + fp + (lp ? '–' + lp : '');
+  else if (eid) where += ':' + eid;
+  const segs = [names.join(', ') + etal, year && `(${year})`, title, where].filter(Boolean);
+  return { text: lab + segs.join('. ').replace(/\.\s*\(/, ' (').replace(/\)\./, ').'), title };
+}
+
+// 図・数式の画像を探す：一緒に選んだ画像ファイル → 同じ論文のPDFから切り出した図 → Europe PMC の画像
+function xGraphicSrc(graphic, ctx, label) {
+  if (label && ctx.pdfFigs && ctx.pdfFigs.has(label)) return ctx.pdfFigs.get(label);
+  if (!graphic) return null;
+  const href = graphic.getAttribute('xlink:href') || graphic.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || graphic.getAttribute('href') || '';
+  if (!href) return null;
+  const base = href.split('/').pop().replace(/\.(tiff?|jpe?g|png|gif|eps|svg)$/i, '').toLowerCase();
+  if (ctx.images && ctx.images.has(base)) return ctx.images.get(base);
+  if (ctx.pmcid && !/^https?:/i.test(href)) {
+    const file = /\.(jpe?g|png|gif)$/i.test(href) ? href : href.replace(/\.(tiff?|eps)$/i, '') + '.jpg';
+    return `https://europepmc.org/articles/${ctx.pmcid}/bin/${encodeURIComponent(file)}`;
+  }
+  if (/^https:\/\//i.test(href)) return href;
+  return null;
+}
+
+function xFigureItems(node, ctx, out) {
+  const ln = node.localName;
+  if (ln === 'fig-group' || ln === 'table-wrap-group' || ln === 'disp-formula-group') {
+    for (const c of node.children) if (/^(fig|table-wrap|disp-formula)$/.test(c.localName)) xFigureItems(c, ctx, out);
+    return;
+  }
+  if (ln === 'fig') {
+    const caption = xCaption(node);
+    const g = xFind(node, 'graphic');
+    out.push({ type: 'figure', kind: 'figure', fromXml: true, caption, img: xGraphicSrc(g, ctx, figLabel(caption)) });
+    return;
+  }
+  if (ln === 'table-wrap') {
+    const caption = xCaption(node);
+    const table = xFind(node, 'table');
+    const it = { type: 'figure', kind: 'table', fromXml: true, caption, img: null };
+    const pdfImg = ctx.pdfFigs && ctx.pdfFigs.get(figLabel(caption));
+    if (table) {
+      let html = xTableHtml(table);
+      const foot = xKid(node, 'table-wrap-foot');
+      if (foot) html += `<div class="xml-table-foot">${xEsc(xSquash(xInline(foot)))}</div>`;
+      it.html = html;
+    } else it.img = pdfImg || xGraphicSrc(xFind(node, 'graphic'), ctx, null);
+    out.push(it);
+    return;
+  }
+  if (ln === 'disp-formula') {
+    const label = xKid(node, 'label');
+    const math = xFind(node, 'math');
+    const it = { type: 'figure', kind: 'equation', fromXml: true, caption: '', img: null };
+    const lab = label ? xSquash(label.textContent) : '';
+    if (math) it.html = `<div class="xml-eq">${xMathHtml(math)}${lab ? `<span class="xml-eq-num">${xEsc(lab)}</span>` : ''}</div>`;
+    else {
+      const src = xGraphicSrc(xFind(node, 'graphic') || xFind(node, 'inline-graphic'), ctx, null);
+      if (src) it.img = src;
+      else {
+        const tex = xFind(node, 'tex-math');
+        const t = tex ? xSquash(tex.textContent) : xSquash(node.textContent);
+        if (!t) return;
+        it.html = `<div class="xml-eq"><code>${xEsc(t)}</code>${lab ? `<span class="xml-eq-num">${xEsc(lab)}</span>` : ''}</div>`;
+      }
+    }
+    out.push(it);
+  }
+}
+
+// 段落：中に図表・数式・箇条書きが入っていれば、そこで段落を区切る
+function xParagraph(p, ctx, out) {
+  let buf = '';
+  // "DOI: http://…" だけの段落（eLife などが節ごとに入れている）は読まない
+  const flush = () => { const t = xCleanText(buf); if (t && !/^DOI:?\s*\S+$/i.test(t)) out.push({ type: 'para', text: t }); buf = ''; };
+  const walk = node => {
+    for (const c of node.childNodes) {
+      if (c.nodeType === 1 && XML_BLOCKS.has(c.localName)) {
+        flush();
+        xBlock(c, ctx, out);
+      } else if (c.nodeType === 1 && c.localName === 'p') {
+        flush(); xParagraph(c, ctx, out);
+      } else if (c.nodeType === 1) {
+        // インライン要素の中に図が入っている場合（まれ）にも対応
+        if ([...c.getElementsByTagName('*')].some(k => k.localName === 'fig' || k.localName === 'table-wrap' || k.localName === 'disp-formula')
+            && !/^(xref|inline-formula|sup|sub)$/.test(c.localName)) walk(c);
+        else buf += xInline({ childNodes: [c], localName: 'p' });
+      } else if (c.nodeType === 3 || c.nodeType === 4) buf += c.nodeValue;
+    }
+  };
+  walk(p);
+  flush();
+}
+
+function xHeadingText(sec) {
+  const label = xKid(sec, 'label');
+  const title = xKid(sec, 'title');
+  const t = title ? xCleanText(xInline(title)) : '';
+  const l = label ? xSquash(label.textContent).replace(/\.$/, '') : '';
+  return xSquash((l ? l + ' ' : '') + t);
+}
+
+function xBlock(node, ctx, out) {
+  const ln = node.localName;
+  if (ln === 'p') return xParagraph(node, ctx, out);
+  if (ln === 'sec' || ln === 'app' || ln === 'boxed-text' || ln === 'ack' || ln === 'notes' || ln === 'body' || ln === 'back' || ln === 'app-group' || ln === 'disp-quote' || ln === 'floats-group' || ln === 'abstract' || ln === 'trans-abstract') {
+    if (ln === 'notes' && !xKid(node, 'title')) return;   // タイトルなしの注記（出版情報など）は省く
+    const h = xHeadingText(node);
+    if (h) out.push({ type: 'heading', text: h });
+    else if (ln === 'ack') out.push({ type: 'heading', text: 'Acknowledgments' });
+    for (const c of node.children) {
+      if (c.localName === 'title' || c.localName === 'label' || c.localName === 'sec-meta') continue;
+      xBlock(c, ctx, out);
+    }
+    return;
+  }
+  if (ln === 'list') {
+    for (const li of xKids(node, 'list-item')) {
+      const lab = xKid(li, 'label');
+      const before = out.length;
+      for (const c of li.children) if (c.localName !== 'label') xBlock(c, ctx, out);
+      if (lab && out[before] && out[before].type === 'para') out[before].text = xSquash(lab.textContent) + ' ' + out[before].text;
+    }
+    return;
+  }
+  if (ln === 'ref-list') {
+    const h = xHeadingText(node);
+    out.push({ type: 'heading', text: h || 'References' });
+    for (const c of node.children) {
+      if (c.localName === 'ref') { const r = xRefEntry(c); if (r.text) out.push({ type: 'ref', text: r.text, title: r.title }); }
+      else if (c.localName === 'ref-list') xBlock(c, ctx, out);
+    }
+    return;
+  }
+  if (/^(fig|fig-group|table-wrap|table-wrap-group|disp-formula|disp-formula-group)$/.test(ln)) return xFigureItems(node, ctx, out);
+  // 補足資料・脚注・用語集・メタ情報などは本文として読まない（トークン節約）
+}
+
+// JATS の XML 文字列 → 構造つき要素列
+// ctx: { images: Map(ファイル名(拡張子なし, 小文字) → 画像URL), pdfFigs: Map("F1"/"T1" → 画像URL) }
+function buildXmlDoc(text, ctx = {}) {
+  const dom = parseXmlText(text);
+  const art = dom.documentElement;
+  if (!art || art.localName !== 'article') throw new Error('論文XML（JATS形式）ではないようです');
+  const meta = xFind(art, 'article-meta');
+  ctx = { ...ctx };
+  if (meta) {
+    const pmc = xKids(meta, 'article-id').find(e => /^(pmc|pmcid)$/.test(e.getAttribute('pub-id-type') || ''));
+    if (pmc && !ctx.pmcid) ctx.pmcid = 'PMC' + xSquash(pmc.textContent).replace(/^PMC/i, '');
+  }
+  const items = [];
+  const titleEl = meta && xFind(meta, 'article-title');
+  if (titleEl) items.push({ type: 'title', text: xCleanText(xInline(titleEl)) });
+  if (meta) {
+    // 要旨：種類なしのもの（＝通常の要旨）を先頭に。eLife digest などタイトルつきの要旨も読む
+    const abs = xKids(meta, 'abstract');
+    const main = abs.filter(a => !a.getAttribute('abstract-type') || /^(abstract|summary)$/i.test(a.getAttribute('abstract-type')));
+    const others = abs.filter(a => !main.includes(a) && xKid(a, 'title') && !/teaser|toc|graphical/i.test(a.getAttribute('abstract-type') || ''));
+    for (const a of main) {
+      if (!xKid(a, 'title')) items.push({ type: 'heading', text: 'Abstract' });
+      xBlock(a, ctx, items);
+    }
+    for (const a of others) xBlock(a, ctx, items);
+  }
+  const body = xKid(art, 'body');
+  if (body) for (const c of body.children) xBlock(c, ctx, items);
+  const back = xKid(art, 'back');
+  if (back) for (const c of back.children) xBlock(c, ctx, items);
+  const floats = xKid(art, 'floats-group');
+  if (floats) for (const c of floats.children) xBlock(c, ctx, items);
+  // 同じ見出しが続く（例：back の ref-list に title と label が重複）などの空見出しを整理
+  return items.filter((it, i) => !(it.type === 'heading' && !it.text) && !(it.type === 'heading' && items[i + 1] && items[i + 1].type === 'heading' && items[i + 1].text === it.text));
+}
+
+/* ---- PDF の DOI から、無料公開されている XML 版を Europe PMC で探す ---- */
+async function pdfFindDoi(file) {
   try {
-    if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
-      status.textContent = 'PDF用ライブラリを読み込み中…';
-      let text = null;
-      paperDoc = null;
-      {
+    const pdfjs = await loadPdfJs();
+    const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    for (let p = 1; p <= Math.min(2, doc.numPages); p++) {
+      const page = await doc.getPage(p);
+      const tc = await page.getTextContent();
+      const txt = tc.items.map(it => it.str).join(' ');
+      const m = txt.match(/\b(10\.\d{4,9}\/[^\s"<>]+)/) || txt.replace(/\s+/g, '').match(/doi\.org\/(10\.\d{4,9}\/[^\s"<>]+?)(?:[,;]|$)/i);
+      if (m) return m[1].replace(/[.,;)\]]+$/, '');
+    }
+  } catch (e) { console.warn('DOI の読み取りに失敗', e); }
+  return null;
+}
+async function fetchWithTimeout(url, ms) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { signal: ac.signal }); } finally { clearTimeout(t); }
+}
+// 見つかれば { pmcid, xml }、なければ null（エラーでも null。PDF の読み込みはそのまま続ける）
+async function europePmcXml(doi) {
+  try {
+    const q = encodeURIComponent(`DOI:"${doi}"`);
+    const r = await fetchWithTimeout(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${q}&format=json&resultType=lite`, 8000);
+    if (!r.ok) return null;
+    const hit = ((await r.json()).resultList || {}).result || [];
+    const h = hit.find(x => x.pmcid && x.isOpenAccess === 'Y' && x.inEPMC === 'Y') || hit.find(x => x.pmcid && x.inEPMC === 'Y');
+    if (!h) return null;
+    const x = await fetchWithTimeout(`https://www.ebi.ac.uk/europepmc/webservices/rest/${h.pmcid}/fullTextXML`, 15000);
+    if (!x.ok) return null;
+    const xml = await x.text();
+    return /<body[\s>]/.test(xml) ? { pmcid: h.pmcid, xml } : null;
+  } catch (e) {
+    console.warn('Europe PMC への問い合わせに失敗', e);
+    return null;
+  }
+}
+
+const readAsDataUrl = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+
+
+// 構造つき要素列（PDF・XML 共通）を入力欄に反映して、対訳ビューを開く
+function openPaperItems(items, statusText) {
+  const text = paperItemsToText(items);
+  paperDoc = { items, text };
+  $('#enInput').value = text;
+  $('#fileStatus').textContent = statusText;
+  startReader();
+}
+
+// PDF から切り出した図表の画像を「F1」「T2」などのラベルで引けるようにする（XML の図に画像をつけるため）
+function pdfFigureMap(items) {
+  const m = new Map();
+  for (const it of items || []) {
+    if (it.type !== 'figure' || it.kind === 'equation' || !it.img) continue;
+    const lb = figLabel(it.caption);
+    if (lb && !m.has(lb)) m.set(lb, it.img);
+  }
+  return m;
+}
+
+// ファイルを開く（複数可）。
+// ・論文XML（.xml / .nxml）があれば、本文はXMLから読む。PDF や画像も一緒に選べば、その図を使う
+// ・PDF だけのときは、PDF に書かれた DOI で Europe PMC を探し、無料公開の XML 版があればそちらを本文に使う
+async function importFile(fileOrList) {
+  const files = fileOrList instanceof File ? [fileOrList] : [...fileOrList];
+  const status = $('#fileStatus');
+  const isPdf = f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+  const isXml = f => /\.n?xml$/i.test(f.name) || /\bxml\b/.test(f.type);
+  const isImg = f => /^image\//.test(f.type) || /\.(jpe?g|png|gif|webp|svg)$/i.test(f.name);
+  const pdfF = files.find(isPdf), xmlF = files.find(isXml);
+  const nf = items => items.filter(it => it.type === 'figure' && it.kind !== 'equation').length;
+  try {
+    paperDoc = null;
+    if (xmlF) {
+      // 一緒に選ばれた画像ファイル（XML の図のファイル名と一致するもの）
+      const images = new Map();
+      for (const f of files.filter(isImg)) images.set(f.name.replace(/\.[^.]+$/, '').toLowerCase(), await readAsDataUrl(f));
+      let pdfFigs = null;
+      if (pdfF) {
         try {
-          const items = await extractPaperText(file, (p, n, what) => {
-            status.textContent = `${what || '論文PDFを解析中'}… ${p} / ${n}`;
-          });
-          if (items.some(it => it.type === 'para')) {
-            text = paperItemsToText(items);
-            paperDoc = { items, text };
-          }
-        } catch (err) {
-          console.warn('論文PDFモードでの解析に失敗したため、通常モードで再試行します', err);
-          text = null;
-        }
+          const pItems = await extractPaperText(pdfF, (p, n, what) => { status.textContent = `${what || 'PDFから図を探しています'}… ${p} / ${n}`; });
+          pdfFigs = pdfFigureMap(pItems);
+        } catch (e) { console.warn('PDF からの図の切り出しに失敗', e); }
       }
-      if (text == null || !text.trim()) {
-        const raw = await extractPdfText(file, (p, n) => {
-          status.textContent = `PDFからテキストを抽出中… ${p} / ${n} ページ`;
+      status.textContent = 'XMLを読み込み中…';
+      const items = buildXmlDoc(await xmlF.text(), { images, pdfFigs });
+      if (!items.some(it => it.type === 'para')) throw new Error('XMLに本文が見つかりませんでした（要旨だけのXMLの可能性があります）');
+      openPaperItems(items, `✓ ${xmlF.name} を論文XMLとして読み込みました（図表 ${nf(items)} 点）。`);
+      return;
+    }
+    const file = pdfF || files[0];
+    if (!file) return;
+    if (pdfF) {
+      status.textContent = 'PDF用ライブラリを読み込み中…';
+      // PDF の解析と並行して、XML 版（Europe PMC で無料公開されているもの）を探す
+      const xmlP = pdfFindDoi(file).then(doi => doi ? europePmcXml(doi) : null);
+      let text = null, items = null;
+      try {
+        items = await extractPaperText(file, (p, n, what) => {
+          status.textContent = `${what || '論文PDFを解析中'}… ${p} / ${n}`;
         });
-        text = cleanupText(raw);
+      } catch (err) {
+        console.warn('論文PDFモードでの解析に失敗したため、通常モードで再試行します', err);
       }
-      $('#enInput').value = text;
-      if (paperDoc) {
-        const nf = paperDoc.items.filter(it => it.type === 'figure').length;
-        status.textContent = `✓ ${file.name} を読み込みました（図表 ${nf} 点）。`;
-        startReader();   // PDF は構造（見出し・段落・図）を保ったまま、そのまま対訳ビューを開く
+      status.textContent = 'XML版があるか確認中…';
+      const found = await xmlP;
+      if (found) {
+        try {
+          const xItems = buildXmlDoc(found.xml, { pmcid: found.pmcid, pdfFigs: pdfFigureMap(items) });
+          if (xItems.some(it => it.type === 'para')) {
+            openPaperItems(xItems, `✓ ${file.name} を読み込みました。XML版（Europe PMC ${found.pmcid}）が見つかったので、本文はXMLから読んでいます（図表 ${nf(xItems)} 点）。`);
+            return;
+          }
+        } catch (e) { console.warn('XML版の解析に失敗したため、PDFから読みます', e); }
+      }
+      if (items && items.some(it => it.type === 'para')) {
+        openPaperItems(items, `✓ ${file.name} を読み込みました（図表 ${nf(items)} 点）。`);
         return;
       }
+      const raw = await extractPdfText(file, (p, n) => {
+        status.textContent = `PDFからテキストを抽出中… ${p} / ${n} ページ`;
+      });
+      text = cleanupText(raw);
+      $('#enInput').value = text;
       status.textContent = `✓ ${file.name} を読み込み、整形しました。内容を確認して「対訳ビューを開く」を押してください。`;
-    } else {
-      paperDoc = null;
-      $('#enInput').value = await file.text();
-      status.textContent = `✓ ${file.name} を読み込みました。`;
+      return;
     }
+    const txt = await file.text();
+    if (looksLikeJats(txt)) {     // 拡張子が .txt でも中身が論文XMLならXMLとして読む
+      const items = buildXmlDoc(txt, {});
+      openPaperItems(items, `✓ ${file.name} を論文XMLとして読み込みました（図表 ${nf(items)} 点）。`);
+      return;
+    }
+    $('#enInput').value = txt;
+    status.textContent = `✓ ${file.name} を読み込みました。`;
   } catch (err) {
     status.textContent = '';
     alert('ファイルの読み込みに失敗しました: ' + (err && err.message ? err.message : err));
@@ -2010,8 +2459,15 @@ function buildParEl(par, pi) {
   // 図・表：切り出した画像を置き、その下にキャプションの対訳を並べる
   if (par.figure) {
     const box = el('div', 'fig-img' + (par.figure.kind === 'equation' ? ' eq-img' : ''));
-    if (par.figure.img) {
+    if (par.figure.html) {
+      // 論文XMLの表・数式：XMLから作った HTML（表）や MathML（数式）をそのまま表示
+      box.classList.add(par.figure.kind === 'table' ? 'xml-table-box' : 'xml-eq-box');
+      box.innerHTML = par.figure.html;
+    } else if (par.figure.img) {
       const img = el('img');
+      img.onerror = () => {   // ネット上の画像が取得できなかったとき
+        box.innerHTML = '<span class="muted">（図の画像を取得できませんでした。同じ論文のPDFも一緒に選ぶと、PDFから切り出した図を表示します）</span>';
+      };
       img.src = par.figure.img;
       img.alt = par.figure.caption || '';
       img.loading = 'lazy';
@@ -2019,7 +2475,9 @@ function buildParEl(par, pi) {
       if (par.figure.kind === 'equation' && par.figure.w) img.style.width = Math.round(par.figure.w * 1.4) + 'px';
       box.appendChild(img);
     } else {
-      box.innerHTML = '<span class="muted">（図の画像は保存容量の都合で復元できませんでした。PDFを読み込み直すと表示されます）</span>';
+      box.innerHTML = par.figure.fromXml
+        ? '<span class="muted">（図の画像はXMLに含まれていません。同じ論文のPDFや図の画像ファイルも一緒に選ぶと表示されます）</span>'
+        : '<span class="muted">（図の画像は保存容量の都合で復元できませんでした。PDFを読み込み直すと表示されます）</span>';
     }
     wrap.appendChild(box);
   }
@@ -2597,8 +3055,18 @@ function startReader() {
     alert('手動モードでは日本語訳を貼り付けてください。');
     return;
   }
+  // 論文XMLを貼り付けた場合は、XMLとして構造ごと読む
+  if (looksLikeJats(en)) {
+    try {
+      const items = buildXmlDoc(en, {});
+      const text = paperItemsToText(items);
+      paperDoc = { items, text };
+      $('#enInput').value = text;
+      en = text.trim();
+    } catch (e) { alert(e.message); return; }
+  }
   // PDF からコピーして崩れたテキスト（行の途中で改行・ページ番号など）なら自動で整える
-  const fromPdf = paperDoc && $('#enInput').value === paperDoc.text;
+  const fromPdf = paperDoc && $('#enInput').value.trim() === paperDoc.text.trim();
   if (!fromPdf && looksLikePdfCopy(en)) {
     en = cleanupText(en);
     if (mode === 'manual') jaText = cleanupText(jaText);
@@ -2606,7 +3074,7 @@ function startReader() {
   tts.stop();
   tts.cur = -1;
   // PDF を読み込んだまま入力欄を編集していなければ、構造（見出し・段落・図）をそのまま使う
-  const useItems = mode === 'auto' && paperDoc && $('#enInput').value === paperDoc.text ? paperDoc.items : null;
+  const useItems = mode === 'auto' && paperDoc && $('#enInput').value.trim() === paperDoc.text.trim() ? paperDoc.items : null;
   buildDoc(en, jaText, useItems);
   render();
   showReader();
@@ -2644,14 +3112,13 @@ $('#backBtn').addEventListener('click', showSetup);
 /* ---- ファイル読み込み・整形 ---- */
 $('#pdfBtn').addEventListener('click', () => $('#fileInput').click());
 $('#fileInput').addEventListener('change', e => {
-  if (e.target.files[0]) importFile(e.target.files[0]);
+  if (e.target.files.length) importFile(e.target.files);
   e.target.value = '';
 });
 $('#setup').addEventListener('dragover', e => e.preventDefault());
 $('#setup').addEventListener('drop', e => {
   e.preventDefault();
-  const f = e.dataTransfer.files && e.dataTransfer.files[0];
-  if (f) importFile(f);
+  if (e.dataTransfer.files && e.dataTransfer.files.length) importFile(e.dataTransfer.files);
 });
 
 $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
