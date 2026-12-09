@@ -228,6 +228,9 @@ enum PaperPDFParser {
             }
         }
 
+        // 段組みの溝（左右の段の間のすき間）をページ全体から探す。溝が狭い論文では行内の空白と区別できないため
+        let gutter = findColumnGutter(clusters, pageW: pageW)
+
         // まとまり → 行。大きな横の隙間（段の間の溝）で分ける
         var lines: [PLine] = []
         for c in clusters {
@@ -242,7 +245,9 @@ enum PaperPDFParser {
                     let gap = r.x - ((prev?.x ?? 0) + (prev?.w ?? 0))
                     let midGutter = gap > max(8, c.size * 0.9) && prev.map { $0.x + $0.w } ?? 0 < pageW * 0.62
                         && r.x > pageW * 0.38
-                    if prev != nil, gap > max(10, c.size * 2.2) || midGutter {
+                    let prevEnd = (prev?.x ?? 0) + (prev?.w ?? 0)
+                    let crossGutter = gutter.map { prevEnd <= $0.x0 + 1 && r.x >= $0.x1 - 1 } ?? false
+                    if prev != nil, gap > max(10, c.size * 2.2) || midGutter || crossGutter {
                         if !seg.isEmpty { segs.append(seg) }
                         seg = []
                     }
@@ -262,6 +267,45 @@ enum PaperPDFParser {
             }
         }
         return PPage(lines: lines, w: pageW, h: pageH)
+    }
+
+    /// 2段組みの溝を探す：ページ中央付近（35〜65%）で、多くの行が「左右に文字があるのにそこだけ空いている」
+    /// 幅6pt以上の縦の帯を溝とみなす（Web版 findColumnGutter と同じ）。見つからなければ nil
+    private static func findColumnGutter(_ clusters: [Cluster], pageW: CGFloat) -> (x0: CGFloat, x1: CGFloat)? {
+        let lo = Int((pageW * 0.35).rounded(.down)), hi = Int((pageW * 0.65).rounded(.up)), n = hi - lo
+        if n <= 0 { return nil }
+        var cover = [Int](repeating: 0, count: n), both = [Int](repeating: 0, count: n)
+        for c in clusters {
+            var minX = CGFloat.infinity, maxX = -CGFloat.infinity
+            var cov = [Bool](repeating: false, count: n)
+            for r in c.items where !r.isSpace {
+                minX = min(minX, r.x); maxX = max(maxX, r.x + r.w)
+                let a = max(lo, Int(r.x.rounded(.down))), b = min(hi, Int((r.x + r.w).rounded(.up)))
+                if a < b { for x in a..<b { cov[x - lo] = true } }
+            }
+            for i in 0..<n {
+                if cov[i] { cover[i] += 1 }
+                else if minX < CGFloat(lo + i - 20) && maxX > CGFloat(lo + i + 20) { both[i] += 1 }
+            }
+        }
+        var best: (x0: CGFloat, x1: CGFloat, rows: Int)? = nil
+        var start = -1
+        for i in 0...n {
+            let ok = i < n && both[i] >= 8 && Double(both[i]) >= Double(cover[i]) * 0.7
+            if ok && start < 0 { start = i }
+            if !ok && start >= 0 {
+                if i - start >= 6 {
+                    // 帯の中で「すき間のある行」が最も多い部分だけを溝とする
+                    let rows = both[start..<i].max() ?? 0
+                    var a = start, b = i - 1
+                    while Double(both[a]) < Double(rows) * 0.9 { a += 1 }
+                    while Double(both[b]) < Double(rows) * 0.9 { b -= 1 }
+                    if best == nil || rows > best!.rows { best = (CGFloat(lo + a), CGFloat(lo + b + 1), rows) }
+                }
+                start = -1
+            }
+        }
+        return best.map { ($0.x0, $0.x1) }
     }
 
     private static func segToLine(_ seg: [Run], cluster: Cluster, pageH: CGFloat, gapFactor: CGFloat) -> PLine? {
@@ -423,12 +467,23 @@ enum PaperPDFParser {
         let headerBottom = pg.h * 0.075
         let sorted = lines.sorted { $0.top != $1.top ? $0.top < $1.top : $0.x0 < $1.x0 }
 
+        // 段の左右の端（本文行から求める）。中央寄せのキャプションの判定に使う
+        let colL = bodyLines.filter { ($0.x0 + $0.x1) / 2 < mid }, colR = bodyLines.filter { ($0.x0 + $0.x1) / 2 >= mid }
+        let lEnd = colL.map(\.x1).max() ?? mid
+        let rStart = colR.map(\.x0).min() ?? mid
+        func isCenteredInColumn(_ ln: PLine) -> Bool {
+            var a = left, b = right
+            if !(ln.x0 < mid - 10 && ln.x1 > mid + 10) { if (ln.x0 + ln.x1) / 2 < mid { b = lEnd } else { a = rStart } }
+            return ln.x0 > a + 5 && ln.x1 < b - 1 && abs((ln.x0 - a) - (b - ln.x1)) < 15
+        }
+
         var caps: [Cap] = []
         for ln in sorted {
             let isFig = ln.text.reMatch(figCap), isTab = ln.text.reMatch(tabCap)
             if !isFig && !isTab { continue }
             if ln.size > bodySize + 0.5 { continue }
-            if ln.size > bodySize - 0.3 && !ln.bold && !(isTab && ln.text.count < 12) { continue }
+            // 本文と同じ大きさ・太字でもないキャプション（ISPRS など）は、段の中で中央寄せの行に限って認める
+            if ln.size > bodySize - 0.3 && !ln.bold && !(isTab && ln.text.count < 12) && !isCenteredInColumn(ln) { continue }
             caps.append(Cap(ln: ln, isTable: !isFig))
         }
         if caps.isEmpty { return figs }
@@ -440,6 +495,8 @@ enum PaperPDFParser {
             var last = c.ln
             for ln in sorted {
                 if ln.top <= last.top + 0.5 || capLines.contains(where: { $0 === ln }) { continue }
+                // 本文と同じ字体の中央寄せキャプションは、中央寄せでない行（＝本文）が来たら終わり
+                if last.size > bodySize - 0.3 && !last.bold && isCenteredInColumn(last) && !isCenteredInColumn(ln) { break }
                 let lh = last.bottom - last.top
                 if ln.top - last.bottom > lh * 0.9 { break }
                 if abs(ln.size - c.ln.size) > 0.4 { continue }
@@ -475,8 +532,31 @@ enum PaperPDFParser {
             for (k, l) in c.capLines.enumerated() { l.capOf = fig; l.capStart = k == 0 }
         }
 
+        // 本文と同じ字体のキャプション（ISPRS など）は表の下に付く。表の上の行を集める
+        // （表のセルも本文と同じ字体なので、段の左端から始まる行を本文とみなして止める）
+        func tableAbove(_ c: Cap) -> [PLine] {
+            let colStart = c.x0 <= left + 2 ? left : rStart
+            var rows: [PLine] = []
+            var lastTop = c.capTop
+            for ln in sorted.reversed() {
+                if ln.bottom >= c.capTop || !overlapsX(ln, c) || c.capLines.contains(where: { $0 === ln }) { continue }
+                if isCapLine(ln) || (abs(ln.size - bodySize) <= 0.6 && abs(ln.x0 - colStart) <= 3) { break }
+                if lastTop - ln.bottom > max(18, (ln.bottom - ln.top) * 3) { break }
+                rows.append(ln); lastTop = min(lastTop, ln.top)
+            }
+            return rows
+        }
+
         // 1) 表：キャプションの下に続く「本文ではない行」
         for c in caps where c.isTable {
+            if c.ln.size > bodySize - 0.3 && !c.ln.bold && isCenteredInColumn(c.ln) {
+                let above = tableAbove(c)
+                if above.count >= 2 {
+                    addFig(c, above.map(\.top).min()! - 4, c.capTop - 1,
+                           above.map(\.x0).min()! - 2, above.map(\.x1).max()! + 6)
+                    continue
+                }
+            }
             var lastBottom = c.capBottom
             var rows: [PLine] = []
             for ln in sorted {
@@ -650,7 +730,9 @@ enum PaperPDFParser {
         let numbered = nums.compactMap { $0 }.count >= 3 && nums.contains(1)
         var left: [String: CGFloat] = [:]
         for l in lines { left[l.key] = min(left[l.key] ?? .infinity, l.x0) }
-        let hanging = lines.contains { $0.x0 - (left[$0.key] ?? $0.x0) > 4 }
+        // ぶら下げインデント：字下げした行がある程度の割合あるときだけ（1〜2行だけ字下げされているのは別の理由）
+        let indented = lines.filter { $0.x0 - (left[$0.key] ?? $0.x0) > 4 }.count
+        let hanging = indented >= max(2, lines.count / 5)
         var entries: [String] = []
         var cur: String? = nil
         var expect: Int? = nil
@@ -843,7 +925,18 @@ enum PaperPDFParser {
                 }
                 lines.removeAll { $0.text.isEmpty }
                 if lines.isEmpty { continue }
-                if lines[0].text.reMatch(captionRe) && lines[0].size <= bodySize + 0.5 { continue }
+                // 図表キャプションは除去。ただしキャプションのすぐ下に本文が続いて同じブロックになった場合は、
+                // キャプションの行だけを外す（段の幅いっぱいでない行＝キャプションの最終行とみなす）
+                if lines[0].text.reMatch(captionRe) && lines[0].size <= bodySize + 0.5 {
+                    let bl = lines.map(\.x0).min()!, br = lines.map(\.x1).max()!
+                    var n = 0
+                    while n < lines.count {
+                        let ln = lines[n]; n += 1
+                        if ln.x0 > bl + 5 || ln.x1 < br - 20 { break }
+                    }
+                    lines.removeFirst(n)
+                    if lines.isEmpty { continue }
+                }
 
                 // 参考文献の中：見出し（Appendix など）が来るまで、すべて参考文献の行として集める（小さい文字も）
                 if inRefs {
